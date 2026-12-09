@@ -70,6 +70,7 @@ enum abstract VarLocation(UInt8) {
 	var VBehaviourClass;
 	var VAccessBehaviour;
 	var VAccessBehaviourBypass;
+	var VClassStatic;
 	var VNotFound;
 }
 
@@ -88,12 +89,16 @@ class RedeclaredVar {
 }
 
 @:access(hscript.CustomClass)
+@:access(hscript.CustomClassHandler)
 @:access(hscript.SScript)
 @:analyzer(optimize, local_dce, fusion, user_var_fusion)
 class Interp {
 	private static final _EMPTY_ARGS:Array<Dynamic> = [];
 	private var hasScriptObject(default, null):Bool = false;
 	private var _scriptObjectType(default, null):ScriptObjectType = SNull;
+
+	/** The custom class whose static fields this instance's code reads and writes. **/
+	var __staticOwner:CustomClassHandler = null;
 
 	private var __instanceFields:Map<String, Bool>;
 
@@ -453,6 +458,7 @@ class Interp {
 				if (cur is Property) return (cast cur:Property).set(v, isBypassAccessor);
 				staticVariables.set(id, v);
 				return v;
+			case VClassStatic: return __staticOwner.setField(id, v);
 			case VScriptObject:
 				if (_scriptObjectType == SObject || isBypassAccessor) {
 					UnsafeReflect.setField(scriptObject, id, v);
@@ -485,6 +491,11 @@ class Interp {
 	}
 
 	function assignIdentSlow(id:String, v:Dynamic, doException:Bool):Dynamic {
+		if (__staticOwner != null && __staticOwner.hasField(id)) {
+			varLocationCache.set(id, VClassStatic);
+			return __staticOwner.setField(id, v);
+		}
+
 		if (hasScriptObject && !varExists(id)) {
 			var instanceHasField = __instanceFields.exists(id);
 
@@ -554,13 +565,18 @@ class Interp {
 						v += delta;
 						if (prop != null)
 							prop.set(v, isBypassAccessor);
-						else
+						else {
 							l.r = v;
+							if (l.depth == 0) setVar(id, v);
+						}
 					} else {
 						if (prop != null)
 							prop.set(v + delta, isBypassAccessor);
-						else
-							l.r = v + delta;
+						else {
+							final value:Dynamic = v + delta;
+							l.r = value;
+							if (l.depth == 0) setVar(id, value);
+						}
 					}
 					return v;
 				} else {
@@ -935,6 +951,7 @@ class Interp {
 					case VStatic: getProperty(staticVariables.get(id), id, allowProperty);
 					case VScriptObject: isBypassAccessor ? UnsafeReflect.field(scriptObject, id) : UnsafeReflect.getProperty(scriptObject, id);
 					case VScriptObjectGetter: UnsafeReflect.getProperty(scriptObject, 'get_$id')();
+					case VClassStatic: __staticOwner.getField(id, allowProperty);
 					case VCustomClass: (cast scriptObject:IHScriptCustomAccessBehaviour).hget(id);
 					case VCustomClassBypass:
 						var obj:IHScriptCustomAccessBehaviour = cast scriptObject;
@@ -1057,6 +1074,11 @@ class Interp {
 		if (hasScriptObject) {
 			var r = tryResolve(scriptObject, id);
 			if (r != null) return r;
+		}
+
+		if (__staticOwner != null && __staticOwner.hasField(id)) {
+			varLocationCache.set(id, VClassStatic);
+			return __staticOwner.getField(id, allowProperty);
 		}
 
 		varLocationCache.set(id, VNotFound);
@@ -2147,6 +2169,7 @@ class Interp {
 				var cur = staticVariables.get(id);
 				if (cur is Property) (cast cur:Property).set(value, isBypassAccessor);
 				else staticVariables.set(id, value);
+			case VClassStatic: __staticOwner.setField(id, value);
 			case VScriptObject:
 				if (_scriptObjectType == SObject || isBypassAccessor)
 					UnsafeReflect.setField(scriptObject, id, value);

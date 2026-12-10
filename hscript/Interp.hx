@@ -210,11 +210,22 @@ class Interp {
 		return Config.IMPORT_BLACKLIST;
 	}
 
-	private static function isBlocked(className:String):Bool {
+	/**
+	 * Script specific import blacklist
+	**/
+	@:unreflective
+	public var localImportBlacklist:Array<String>;
+
+	private function isBlocked(className:String):Bool {
 		for (blocked in Config.IMPORT_BLACKLIST)
 			if (className == blocked || className.startsWith(blocked + "."))
 				return true;
-		
+
+		if (localImportBlacklist != null)
+			for (blocked in localImportBlacklist)
+				if (className == blocked || className.startsWith(blocked + "."))
+					return true;
+
 		return false;
 	}
 
@@ -286,6 +297,16 @@ class Interp {
 				Std.isOfType(expr1, Class);
 			case EIdent("Map") | EIdent("IMap"):
 				Std.isOfType(expr1, IMap);
+			case EIdent("Int"):
+				Std.isOfType(expr1, Int);
+			case EIdent("Float"):
+				Std.isOfType(expr1, Float);
+			case EIdent("Bool"):
+				Std.isOfType(expr1, Bool);
+			case EIdent("String"):
+				Std.isOfType(expr1, String);
+			case EIdent("Dynamic"):
+				Std.isOfType(expr1, Dynamic);
 			default:
 				var expr2:Dynamic = expr(e2);
 				if(expr2 != null) {
@@ -1548,6 +1569,8 @@ class Interp {
 					case CInt(v): v;
 					case CFloat(f): f;
 					case CString(s): s;
+					case CBool(b): b;
+					case CNull: null;
 				}
 			case EIdent(id):
 				return resolve(id);

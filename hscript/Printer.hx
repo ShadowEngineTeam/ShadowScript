@@ -244,6 +244,8 @@ class Printer {
 			case CInt(i): add(i);
 			case CFloat(f): add(f);
 			case CString(s): add('"'); add(s.split('"').join('\\"').split("\n").join("\\n").split("\r").join("\\r").split("\t").join("\\t")); add('"');
+			case CBool(b): add(b ? 'true' : 'false');
+			case CNull: add('null');
 			}
 		case EIdent(v):
 			add(v);

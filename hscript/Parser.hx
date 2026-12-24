@@ -243,10 +243,11 @@ class Parser {
 		return false;
 	}
 
-	function getIdent():String {
+	function getIdent(n:Bool = false):String {
 		var tk = token();
 		switch( tk ) {
 			case TId(id): return id;
+			case TConst(CNull) if(n): return "null";
 			default:
 				unexpected(tk);
 				return null;
@@ -887,7 +888,7 @@ class Parser {
 				if( id == "final" )
 					unexpected(tk);
 
-				var getId = getIdent();
+				var getId = getIdent(true);
 				switch (getId) {
 					case 'default': get = ADefault;
 					case 'get': get = AGet;
@@ -897,7 +898,7 @@ class Parser {
 					default: error(ECustom("Custom property accessor is not supported"), p1, tokenMax);
 				}
 				ensure(TComma);
-				var setId = getIdent();
+				var setId = getIdent(true);
 				switch (setId) {
 					case 'default': set = ADefault;
 					case 'set': set = ASet;
@@ -1005,7 +1006,7 @@ class Parser {
 						case TConst(c):
 							switch(c) {
 								case CString(s):
-									token();
+									ensure(TPClose);
 									ensure(TSemicolon);
 									push(TSemicolon);
 									mk(EImport(s), p1);
@@ -1404,12 +1405,13 @@ class Parser {
 			while(true) {
 				ensure(TPOpen);
 				var vname = getIdent();
-				ensure(TDoubleDot);
 				var t = null;
-				if( allowTypes )
-					t = parseType();
-				else
-					ensureToken(TId("Dynamic"));
+				if(maybe(TDoubleDot)) {
+					if( allowTypes )
+						t = parseType();
+					else
+						ensureToken(TId("Dynamic"));
+				}
 				ensure(TPClose);
 				var ec = parseExpr();
 				catches.push({ v: vname, t: t, expr: ec });

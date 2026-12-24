@@ -280,6 +280,17 @@ class Interp {
 		}));
 	}
 
+	/** Releases resources and clear memory **/
+	public function dispose() {
+		locals.clear();
+		declared.resize(0);
+		variables.clear();
+		customClasses.clear();
+		usingHandler.clear();
+		invalidateCache();
+		scriptObject = null;
+	}
+
 	public function posInfos():PosInfos {
 		#if hscriptPos
 		if (curExpr != null)
@@ -327,6 +338,15 @@ class Interp {
 		return allowStaticVariables && staticVariables.exists(name) || allowPublicVariables && publicVariables.exists(name) || variables.exists(name);
 	}
 
+	var rootLocals:Map<String, DeclaredVar>;
+	function syncRootLocal(id:String, val:Dynamic):Void {
+		if(rootLocals == null) return;
+		final l = rootLocals.get(id);
+		if(l != null && l.depth == 0 && !(l.r is Property)) {
+			l.r = val;
+		}
+	}
+
 	public function setVar(name:String, v:Dynamic):Void {
 		if (allowStaticVariables && staticVariables.exists(name))
 			staticVariables.set(name, v);
@@ -351,6 +371,7 @@ class Interp {
 				if (l != null && l.isFinal)
 					return error(ECustom('Cannot reassign final variable $id'));
 				if (l == null) {
+					syncRootLocal(id, v);
 					var r = cachedAssignValue(id, v);
 					if (r != _ASSIGN_FALLBACK) return r;
 					return assignIdentSlow(id, v, false);
@@ -385,18 +406,23 @@ class Interp {
 
 	function evalAssignOp(op:Binop, e1:Expr, e2:Expr):Dynamic {
 		var v;
-		switch (Tools.expr(e1)) {
+		var ncoal = op == OpNcoalAssign; // ??= should only evaluate the right side when the left is null
+		switch Tools.expr(e1) {
 			case EIdent(id):
 				var l = locals.get(id);
 				if (l != null && l.isFinal)
 					return error(ECustom('Cannot reassign final variable $id'));
 				if (l == null) {
-					v = applyAssignOp(op, expr(e1), expr(e2));
+					var cur:Dynamic = expr(e1);
+					if(ncoal && cur != null) return cur;
+					v = applyAssignOp(op, cur, expr(e2));
+					syncRootLocal(id, v);
 					var r = cachedAssignValue(id, v);
 					if (r != _ASSIGN_FALLBACK) return r;
 					return assignIdentSlow(id, v, true);
 				}
 				var cur:Dynamic = (l.r is Property) ? (cast l.r:Property).get(isBypassAccessor) : l.r;
+				if(ncoal && cur != null) return cur;
 				v = applyAssignOp(op, cur, expr(e2));
 				if (l.r is Property) {
 					var prop:Property = cast l.r;
@@ -408,23 +434,21 @@ class Interp {
 			case EField(e, f, s):
 				var obj = expr(e);
 				if(s && obj == null) return null;
-				v = applyAssignOp(op, get(obj, f), expr(e2));
+				var cur:Dynamic = get(obj, f);
+				if(ncoal && cur != null) return cur;
+				v = applyAssignOp(op, cur, expr(e2));
 				v = set(obj, f, v);
 			case EArray(e, index):
 				var arr:Dynamic = expr(e);
 				var index:Dynamic = expr(index);
-				if (arr is IHScriptAbstractBehaviour && cast(arr, IHScriptAbstractBehaviour).hasArr) {
-					var cur = tryArrayAccessGet(arr, index);
-					v = applyAssignOp(op, cur, expr(e2));
-					tryArrayAccessSet(arr, index, v);
-				} else if (isMap(arr)) {
-					var map = getMap(arr);
-					v = applyAssignOp(op, map.get(index), expr(e2));
-					map.set(index, v);
-				} else {
-					v = applyAssignOp(op, arr[index], expr(e2));
-					arr[index] = v;
-				}
+				var isAbstract = arr is IHScriptAbstractBehaviour && cast(arr, IHScriptAbstractBehaviour).hasArr;
+				var map = !isAbstract && isMap(arr) ? getMap(arr) : null;
+				var cur:Dynamic = isAbstract ? tryArrayAccessGet(arr, index) : map != null ? map.get(index) : arr[index];
+				if(ncoal && cur != null) return cur;
+				v = applyAssignOp(op, cur, expr(e2));
+				if(isAbstract) tryArrayAccessSet(arr, index, v);
+				else if(map != null) map.set(index, v);
+				else arr[index] = v;
 			default:
 				return error(EInvalidOp(op.toString()));
 		}
@@ -608,22 +632,18 @@ class Interp {
 						v = prop.get(isBypassAccessor);
 					}
 
-					if (prefix) {
-						v += delta;
-						if (prop != null)
-							prop.set(v, isBypassAccessor);
-						else if (!cachedSet(id, v)) {
-							varLocationCache.remove(id);
-							setVar(id, v);
-						}
+					// can't we just type this as an int?
+					var next:Dynamic = v + delta;
+					if(prop != null) {
+						prop.set(next, isBypassAccessor);
 					} else {
-						if (prop != null)
-							prop.set(v + delta, isBypassAccessor);
-						else if (!cachedSet(id, v + delta)) {
+						syncRootLocal(id, next);
+						if(!cachedSet(id, next)) {
 							varLocationCache.remove(id);
-							setVar(id, v + delta);
+							setVar(id, next);
 						}
 					}
+					if(prefix) v = next;
 					return v;
 				}
 			case EField(e, f, s):
@@ -668,6 +688,7 @@ class Interp {
 		depth = 0;
 		blockDepth = 0;
 		(locals ??= new Map()).clear();
+		rootLocals = locals;
 		(declared ??= []).resize(0);
 		return exprReturn(expr);
 	}
@@ -1719,7 +1740,7 @@ class Interp {
 					default: error(EInvalidOp(opStr));
 				}
 			case ECall(e, params):
-				var args:Array<Dynamic> = (params.length > 0) ? makeArgs(params) : _EMPTY_ARGS;
+				inline function __getArgs() return (params.length > 0) ? makeArgs(params) : _EMPTY_ARGS;
 
 				switch (Tools.expr(e)) {
 					case EField(e, f, s):
@@ -1728,9 +1749,11 @@ class Interp {
 							if(s) return null;
 							error(EInvalidAccess(f));
 						}
+						final args = __getArgs();
 						return fcall(obj, f, args);
 					default:
 						var fn:Dynamic = expr(e);
+						final args = __getArgs();
 						// @:callable support
 						if (fn != null) {
 							var r = tryCallable(fn, args);
@@ -2221,6 +2244,9 @@ class Interp {
 	}
 
 	inline function makeIterator(v:Dynamic, ?allowKeyValue = false):Iterator<Dynamic> {
+		// prevents a null obj reference.
+		if(v == null) error(EInvalidIterator(v));
+
 		#if (js || cpp)
 		if(v is Array) {
 			return allowKeyValue ? (v:Array<Dynamic>).keyValueIterator() : (v:Array<Dynamic>).iterator();

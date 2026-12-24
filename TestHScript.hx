@@ -37,6 +37,7 @@ class TestHScript extends TestCase {
 		if( excluded != null )
 			interp.localImportBlacklist = excluded;
 		var ret : Dynamic = interp.execute(program);
+		interp.dispose();
 		if(Reflect.isEnumValue(v) && Reflect.isEnumValue(ret)) {
 			if(!Type.enumEq(v, ret)) {
 				assertEquals(Std.string(v), Std.string(ret), pos);
@@ -77,6 +78,7 @@ class TestHScript extends TestCase {
 		catch(e:hscript.Expr.Error) {
 			trace('Error: ${Printer.errorToString(e)}');
 		}
+		interp.dispose();
 		assertTrue(success, pos);
 	}
 
@@ -155,6 +157,7 @@ class TestHScript extends TestCase {
 		assertScript("var t = 0; for( x in 1...10 ) t += x; t", 45);
 		assertScript("var t = 0; for( x in new IntIterator(1,10) ) t +=x; t", 45);
 		assertScript("var x = 1; try { var x = 66; throw 789; } catch( e : Dynamic ) e + x",790);
+		assertScript("var x = 1; try { var x = 66; throw 789; } catch( e ) e + x",790); // without explicit type
 		assertScript("var x = 1; var f = function(x) throw x; try f(55) catch( e : Dynamic ) e + x",56);
 		assertScript("var i=2; if( true ) --i; i",1);
 		assertScript("var i=0; if( i++ > 0 ) i=3; i",1);
@@ -195,6 +198,8 @@ class TestHScript extends TestCase {
 		assertScript("var a = 1; switch( b ) { default: a = 2; }; a", 2, { b : 2 });
 		assertScript("var a = 1; switch( b ) { case 2: a = 100; default: a = 2; }; a", 100, { b : 2 });
 		assertScript("var a = 3; switch( b ) { case 2: if (a == 1) { a = 100; } else { a = 99; }; default: a = 2; }; a", 99, { b : 2 });
+		assertScript("var f = (x) -> 0x00; f(f = (x) -> 0x01)", 0x00);
+		assertScript("var counter = 0; function meow() { counter++; } meow(); counter", 1);
 	}
 
 	function testNullFieldAccess():Void {
@@ -225,6 +230,18 @@ class TestHScript extends TestCase {
 		assertScript("ptnull?.x ?? 12", 12, vars);
 		assertScript("pt?.x ?? 12", 10, vars);
 		assertScript("pt.y ?? 12", 12, vars);
+		// we forgot about trigraphs guys ("??=" becomes "#")
+
+		// It only happens on linux systems (not sure if happens on macOS as well). 
+		// Fortunately it doesn't affect runtime texts (via `sys.io.File.getContent()`) and 
+		// concatenated strings (workaround made for parsing the operator correctly)
+
+		// thanks for looking in the code cne fans!! :3 - Jamextreme140
+		#if (linux || mac)
+		assertScript("var i = 10; var counter = 0; function meow() { counter += 1; return 10; } i ??" + "= meow(); counter", 0);
+		#else
+		assertScript("var i = 10; var counter = 0; function meow() { counter += 1; return 10; } i ??= meow(); counter", 0);
+		#end
 	}
 
 	function testIsOperator():Void {
@@ -520,13 +537,16 @@ class TestHScript extends TestCase {
 	}
 
 	function testClass() {
+		final classes = {"TestClass": TestClass};
 		assertScript("class M {public var a:Int; function new(a:Int){this.a = a;}} var m = new M(10); m.a", 10, null, true);
 		assertScript("class M {public static var N:Int = 10; public static function S(n:Int){return N += n;}} M.S(10)", 20, null, true);
 		assertScript("class M {public var a:Int; function new(a:Int){this.a = a;}} class MA extends M {function new() {super(20);}} var ma = new MA(); ma.a", 20, null, true);
-		assertScript("class M extends TestClass {function new() {super(16, 16);} override function getSum() {return super.getSum() * 2;}} var m = new M(); m.getSum()", 64, {"TestClass": TestClass}, true);
+		assertScript("class M extends TestClass {function new() {super(16, 16);} override function getSum() {return super.getSum() * 2;}} var m = new M(); m.getSum()", 64, classes, true);
+		assertScript("class T extends TestClass {function new() {super(32, 32);} override function getSum() {return getCustomSum(() -> {return 64;});} } var t = new T(); t.getSum()", 64, classes, true);
 	}
 
 	function testProperty() {
+		assertScript("var hello(default, null):String = 'Hello world!'; hello", "Hello world!", null, true);
 		assertScript("var n(default, set):Int = 16; function set_n(v):Int {return n = v;} n += 16; n", 32, null, true);
 		assertScript("var p(get, set):Int; var _p:Int = 16; function get_p():Int {return _p;} function set_p(v):Int {return _p = v;} p += 16; p", 32, null, true);
 		assertScript("@:isVar var m(get, set):String = 'hscript'; function get_m() return m; function set_m(v) return m = v; m = 'hscript-improved'; m", 'hscript-improved', null, true);
@@ -536,6 +556,8 @@ class TestHScript extends TestCase {
 	function testEnum() {
 		assertScript("enum E {INTEGER(i:Int); DECIMAL(f:Float); NULL;} var r = switch(E.INTEGER(10)) {case E.INTEGER(i): i; default: null;}; r", 10, null, true);
 		assertScript("enum abstract HttpStatus(Int) { var NOTFOUND = 404; var OK = 200; } var s = HttpStatus.OK; s", 200, null, true);
+		// for implicit int vals
+		assertScript("enum abstract Numeric(Int) { var ZERO = 0; var TEN = 10; var ELEVEN; } Numeric.ELEVEN", 11);
 	}
 
 	function testCast() {
@@ -570,6 +592,14 @@ class TestHScript extends TestCase {
 		assertScript("try { import Sys; } catch(e:Dynamic) {var Sys = null;}; Sys?.getCwd()", null);
 		// local import blacklist
 		assertScript("var strMap = try new haxe.ds.IntMap<Dynamic>() catch(e:Dynamic) null; strMap?.get(0)", null, null, false, false, ["haxe.ds.IntMap"]);
+	}
+
+	function testLambda() {
+		assertScript("var f = (a, b) -> return a + b; f(16, 16)", 32);
+		assertScript("var f = (a, b) -> {return a * b;}; f(16, 2)", 32);
+		assertScript("var obj = {f1: () -> {return 32;}, f2: () -> {return 2;}}; obj.f1() * obj.f2()", 64);
+		assertScript("TestLambdaClass.makeNumber(() -> {return 128;})", 128, {"TestLambdaClass": TestLambdaClass});
+		assertScript("TestLambdaClass.makeSum((a, b) -> {return a + (b*2);}, 8, 16)", 40, {"TestLambdaClass": TestLambdaClass});
 	}
 
 	static function main() {
@@ -607,6 +637,10 @@ class TestClass {
 	public function getSum() {
 		return a + b;
 	}
+
+	public function getCustomSum(func:Void->Int):Int{
+		return func();
+	}
 }
 class TestBypassAccessor {
 	public var a(default, set):String = "";
@@ -616,4 +650,13 @@ class TestBypassAccessor {
 		return a = v;
 	}
 	function new() {}
+}
+class TestLambdaClass {
+	public static function makeNumber(f:Void->Int):Int {
+		return f();
+	}
+
+	public static function makeSum(f:Int->Int->Int, a:Int, b:Int):Int {
+		return f(a, b);
+	}
 }

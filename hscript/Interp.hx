@@ -184,7 +184,7 @@ class Interp {
 	public var locals:Map<String, DeclaredVar>;
 
 	var depth:Int = 0;
-	var blockDepth:Int = 0; // nesting level of `{ }` blocks; >1 means inside a nested block (not top-level)
+	var blockDepth:Int = 1; // nesting level of `{ }` blocks; >1 means inside a nested block (not top-level)
 	var inTry:Bool;
 	var declared:Array<RedeclaredVar>;
 	var returnValue:Dynamic;
@@ -338,7 +338,14 @@ class Interp {
 		return allowStaticVariables && staticVariables.exists(name) || allowPublicVariables && publicVariables.exists(name) || variables.exists(name);
 	}
 
-	var rootLocals:Map<String, DeclaredVar>;
+	/** The script's own top-level variables, the only ones with a depth of 0. **/
+	var rootLocals:Map<String, DeclaredVar> = new Map();
+
+	/** The depth for a variable that is never top-level, as a parameter or the variable of a loop. **/
+	inline function innerDepth():Int {
+		return depth == 0 ? 1 : depth;
+	}
+
 	function syncRootLocal(id:String, val:Dynamic):Void {
 		if(rootLocals == null) return;
 		final l = rootLocals.get(id);
@@ -686,9 +693,10 @@ class Interp {
 
 	public function execute(expr:Expr):Dynamic {
 		depth = 0;
-		blockDepth = 0;
+		// The parser gives a script of one statement without a block around it
+		blockDepth = Tools.expr(expr).match(EBlock(_)) ? 0 : 1;
 		(locals ??= new Map()).clear();
-		rootLocals = locals;
+		rootLocals.clear();
 		(declared ??= []).resize(0);
 		return exprReturn(expr);
 	}
@@ -696,9 +704,12 @@ class Interp {
 	public var printCallStack:Bool = false;
 
 	function exprReturn(e):Dynamic {
+		// Whatever leaves a block early skips the end of EBlock
+		var oldBlockDepth:Int = blockDepth;
 		try {
 			return expr(e);
 		} catch (e:Stop) {
+			blockDepth = oldBlockDepth;
 			switch (e) {
 				case SBreak:
 					throw "Invalid break";
@@ -710,6 +721,7 @@ class Interp {
 					return v;
 			}
 		} catch (e:Error) {
+			blockDepth = oldBlockDepth;
 			if (errorHandler != null) {
 				errorHandler(e);
 			} else {
@@ -717,6 +729,7 @@ class Interp {
 			}
 			return null;
 		} catch (e:Dynamic) {
+			blockDepth = oldBlockDepth;
 			var errStr = printCallStack ? Std.string(e) + "\n" + CallStack.toString(CallStack.exceptionStack(true)) : Std.string(e);
 			if (errorHandler != null) {
 				#if hscriptPos
@@ -762,7 +775,7 @@ class Interp {
 			case EIdent(n) if (isDefined(n)): resolve(n) == v;
 			case EIdent(n):
 				declared.push({n: n, old: locals.get(n), depth: depth});
-				locals.set(n, {r: v, depth: depth, isFinal: false});
+				locals.set(n, {r: v, depth: innerDepth(), isFinal: false});
 				true;
 			case EConst(CInt(i)): v == i;
 			case EConst(CFloat(f)): v == f;
@@ -1614,13 +1627,14 @@ class Interp {
 					r = new Property(n, v, getter, setter, isVar, isStatic, this);
 				else
 					r = v;
+				var isRoot:Bool = depth == 0 && blockDepth <= 1;
 				var declVar:DeclaredVar = {
 					r: r,
-					depth: depth,
+					depth: isRoot ? 0 : innerDepth(),
 					isFinal: isFinal == true
 				};
 				locals.set(n, declVar);
-				if (depth == 0 && blockDepth <= 1) {
+				if (isRoot) {
 					varLocationCache.remove(n);
 					if(allowStaticVariables && isStatic == true) {
 						if(!staticVariables.exists(n))
@@ -1634,6 +1648,7 @@ class Interp {
 						locals.remove(n);
 					} else {
 						variables.set(n, locals[n].r);
+						rootLocals.set(n, declVar);
 					}
 				}
 				return null;
@@ -1791,12 +1806,15 @@ class Interp {
 					}
 
 				var me = this;
-				var hasOpt = false, minParams = 0;
-				for (p in params)
+				var hasOpt = false, hasDefault = false, minParams = 0;
+				for (p in params) {
+					if (p.value != null)
+						hasDefault = true;
 					if (p.opt)
 						hasOpt = true;
 					else
 						minParams++;
+				}
 				var reuseParamVars = !bodyHasFunctionLiteral(fexpr);
 				var paramPool:Array<Array<DeclaredVar>> = [];
 				var f = function(args:Array<Dynamic>) {
@@ -1842,12 +1860,12 @@ class Interp {
 						for (i in 0...params.length) {
 							var pv = pvs[i];
 							pv.r = args[i];
-							pv.depth = depth; // call-time depth, matching the historical per-call object
+							pv.depth = me.depth;
 							me.locals.set(params[i].name, pv);
 						}
 					} else {
 						for (i in 0...params.length)
-							me.locals.set(params[i].name, {r: args[i], depth: depth, isFinal: false});
+							me.locals.set(params[i].name, {r: args[i], depth: me.depth, isFinal: false});
 					}
 					var r:Null<Dynamic> = null;
 					var oldDecl:Int = declared.length;
@@ -1862,6 +1880,10 @@ class Interp {
 					}
 
 					try {
+						if (hasDefault)
+							for (i in 0...params.length)
+								if (args[i] == null && params[i].value != null)
+									me.locals.get(params[i].name).r = me.expr(params[i].value);
 						r = me.exprReturn(fexpr);
 					} catch (e:Dynamic) {
 						__cleanupFrame();
@@ -1994,6 +2016,7 @@ class Interp {
 			case ETry(e, catches):
 				var old:Int = declared.length;
 				var oldTry = inTry;
+				var oldBlockDepth:Int = blockDepth;
 				try {
 					inTry = true;
 					var v:Dynamic = expr(e);
@@ -2005,6 +2028,7 @@ class Interp {
 					throw err;
 				} catch (err:Dynamic) {
 					restore(old);
+					blockDepth = oldBlockDepth;
 					inTry = oldTry;
 					for(c in catches) {
 						if(c.t != null) {
@@ -2017,7 +2041,7 @@ class Interp {
 								continue;
 						}
 						declared.push({n: c.v, old: locals.get(c.v), depth: depth});
-						locals.set(c.v, {r: err, depth: depth, isFinal: false});
+						locals.set(c.v, {r: err, depth: innerDepth(), isFinal: false});
 						var v:Dynamic = expr(c.expr);
 						restore(old);
 						return v;
@@ -2065,7 +2089,7 @@ class Interp {
 															old: locals.get(n),
 															depth: depth
 														});
-														locals.set(n, {r: valParams[i], depth: depth, isFinal: false});
+														locals.set(n, {r: valParams[i], depth: innerDepth(), isFinal: false});
 													default:
 												}
 											}
@@ -2094,7 +2118,7 @@ class Interp {
 								}
 							case EIdent(n):
 								declared.push({n: n, old: locals.get(n), depth: depth});
-								locals.set(n, {r: val, depth: depth, isFinal: false});
+								locals.set(n, {r: val, depth: innerDepth(), isFinal: false});
 								match = true;
 								break;
 							case EBinop(OpOr, _, _):
@@ -2293,12 +2317,13 @@ class Interp {
 		var _hasNext = it.hasNext;
 		var _next = it.next;
 		#end
-		var reuseVar = depth == 0 || !bodyHasFunctionLiteral(e);
+		var varDepth:Int = innerDepth();
+		var reuseVar = !bodyHasFunctionLiteral(e);
 		var kvDecl:DeclaredVar = null;
 		var varDecl:DeclaredVar = null;
 		if (reuseVar) {
-			if (isKeyValue) kvDecl = {r: null, depth: depth, isFinal: false};
-			varDecl = {r: null, depth: depth, isFinal: false};
+			if (isKeyValue) kvDecl = {r: null, depth: varDepth, isFinal: false};
+			varDecl = {r: null, depth: varDepth, isFinal: false};
 		}
 		while (#if hl it.hasNext() #else _hasNext() #end) {
 			var next:Dynamic = #if hl it.next() #else _next() #end ;
@@ -2309,15 +2334,15 @@ class Interp {
 					varDecl.r = next.value;
 					locals.set(n, varDecl);
 				} else {
-					locals.set(ithv, {r: next.key, depth: depth, isFinal: false});
-					locals.set(n, {r: next.value, depth: depth, isFinal: false});
+					locals.set(ithv, {r: next.key, depth: varDepth, isFinal: false});
+					locals.set(n, {r: next.value, depth: varDepth, isFinal: false});
 				}
 			} else {
 				if (reuseVar) {
 					varDecl.r = next;
 					locals.set(n, varDecl);
 				} else
-					locals.set(n, {r: next, depth: depth, isFinal: false});
+					locals.set(n, {r: next, depth: varDepth, isFinal: false});
 			}
 			if (!loopBody(e))
 				break;
@@ -2327,9 +2352,13 @@ class Interp {
 
 	/** Evaluates a loop body, handling SContinue/SBreak/SReturn without allocating a closure per iteration. **/
 	function loopBody(e:Expr):Bool {
+		var old:Int = declared.length;
+		var oldBlockDepth:Int = blockDepth;
 		try {
 			expr(e);
 		} catch (err:Stop) {
+			restore(old);
+			blockDepth = oldBlockDepth;
 			switch (err) {
 				case SContinue:
 				case SBreak:

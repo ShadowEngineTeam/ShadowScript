@@ -590,7 +590,7 @@ class TestHScript extends TestCase {
 		hscript.Config.IMPORT_BLACKLIST.push("sys");
 		hscript.Config.IMPORT_BLACKLIST.push("Sys");
 		assertScript("var FileClass = null; try { var FileClass = sys.io.File; } catch(e:Dynamic) {}; FileClass", null, null, true);
-		assertScript("try { import Sys; } catch(e:Dynamic) {var Sys = null;}; Sys?.getCwd()", null);
+		assertScript("var cwd = null; try { import Sys; cwd = Sys.getCwd(); } catch(e:Dynamic) {}; cwd", null);
 		// local import blacklist
 		assertScript("var strMap = try new haxe.ds.IntMap<Dynamic>() catch(e:Dynamic) null; strMap?.get(0)", null, null, false, false, ["haxe.ds.IntMap"]);
 	}
@@ -609,6 +609,47 @@ class TestHScript extends TestCase {
 		assertScript('hscript.Const.CNull', hscript.Expr.Const.CNull);
 		assertScript('TestClass.DEFAULT_NUM', 0xFF);
 		assertScript('TestEnum.ONE', TestEnum.ONE);
+	}
+
+	function testVarAfterEarlyExit() {
+		for (exit in [
+			"try { { throw 1; } } catch(e:Dynamic) {};",
+			"for (i in 0...3) { if (i == 1) { continue; } };",
+			"while (true) { if (true) { break; } };",
+			"function f() { if (true) { return 1; } return 2; } f();",
+			"function f() { if (true) { throw 1; } } try { f(); } catch(e:Dynamic) {};"
+		])
+			assertScript(exit + " var y = 5; function g() { return y; }; g()", 5);
+	}
+
+	function testBlockVarStaysInBlock() {
+		for (code in [
+			"try { throw 1; } catch(e:Dynamic) { var q = 1; }; q",
+			"{ var q = 1; }; q",
+			"for (i in 0...2) { if (i == 1) { q; } var q = 1; continue; }",
+			"class A { public var a = { var q = 1; q; }; public function new() {} public function f() { return q; } } new A().f()"
+		]) {
+			var error:String = null;
+			try assertScript(code, null) catch (e:Dynamic) error = Std.string(e);
+			assertTrue(error != null && error.indexOf("q") >= 0);
+		}
+	}
+
+	function testClosureScope() {
+		assertScript("var fs = []; for (i in 0...3) { fs.push(function() return i); }; fs[0]() + fs[1]() * 10 + fs[2]() * 100", 210);
+		assertScript("var f = null; if (true) { var k = 3; f = function() { k++; return k; }; }; f(); f()", 5);
+		assertScript("var f = null; try { throw 'z'; } catch(e:Dynamic) { f = function() return e; }; f()", "z");
+		assertScript("function f(x) { return function() { x++; return x; }; } var c = f(3); c(); c()", 5);
+		// A parameter or a variable of a block is not the global of the same name
+		assertScript("var x = 1; function f(x) { x = 9; } f(3); function g() { return x; } g()", 1);
+		assertScript("var x = 1; { var x = 2; x = 3; }; function g() { return x; } g()", 1);
+		assertScript("var x = 1; function f() { x = 9; } { var x = 2; f(); }; x", 9);
+	}
+
+	function testDefaultArguments() {
+		assertScript("function f(a, c = 4) { return a + c; } f(1) + f(1, 1) * 10", 25, null, true);
+		assertScript("function f(a, ?b, c = 4) { return a + c + (b ?? 10); } f(1) + f(1, 2) * 100", 715, null, true);
+		assertScript("function f(c = 4) { c += 1; return c; } f(); f()", 5, null, true);
 	}
 
 	function testThrowDoesntLeakParam() {

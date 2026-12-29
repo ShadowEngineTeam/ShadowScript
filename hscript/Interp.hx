@@ -361,13 +361,36 @@ class Interp {
 			publicVariables.set(name, v);
 		else if (variables.exists(name))
 			variables.set(name, v);
-		else if (allowPublicVariables)
+		else if (setSpecialField(name, v)) {
+			// It is one of the special object's, which is where it was read from too
+		} else if (allowPublicVariables)
 			// Truly new name in a pack that shares public vars: publish it so
 			// sibling scripts declaring/reading it later resolve the same value
 			// (fixes cross-script assignment made before the `public var` declaration runs).
 			publicVariables.set(name, v);
 		else
 			variables.set(name, v);
+	}
+
+	var specialFields:Map<String, Bool>;
+	var specialFieldsOf:Dynamic;
+
+	function setSpecialField(name:String, v:Dynamic):Bool {
+		final obj:Dynamic = specialObject?.obj;
+		if (obj == null || (specialObject.exclusions != null && specialObject.exclusions.contains(name))) return false;
+
+		if (specialFieldsOf != obj) {
+			specialFieldsOf = obj;
+			specialFields = [];
+			final c = Type.getClass(obj);
+			specialFields.setFields(c != null ? Type.getInstanceFields(c) : Reflect.fields(obj));
+		}
+
+		if (!specialFields.exists(name)) return false;
+		if (specialObject.includeFunctions == false && Reflect.isFunction(UnsafeReflect.getProperty(obj, name))) return false;
+
+		UnsafeReflect.setProperty(obj, name, v);
+		return true;
 	}
 
 	function assign(e1:Expr, e2:Expr):Dynamic {
@@ -393,9 +416,11 @@ class Interp {
 			case EField(e, f, s):
 				var obj = expr(e);
 				if(s && obj == null) return null;
+				if(obj == null) accessNull(e, f);
 				v = set(obj, f, v);
 			case EArray(e, index):
 				var arr:Dynamic = expr(e);
+				if(arr == null) error(ECustom('Cannot use [], ${Printer.toString(e)} is null'));
 				var index:Dynamic = expr(index);
 				var r = tryArrayAccessSet(arr, index, v);
 				if (r != null) return r;
@@ -441,12 +466,14 @@ class Interp {
 			case EField(e, f, s):
 				var obj = expr(e);
 				if(s && obj == null) return null;
+				if(obj == null) accessNull(e, f);
 				var cur:Dynamic = get(obj, f);
 				if(ncoal && cur != null) return cur;
 				v = applyAssignOp(op, cur, expr(e2));
 				v = set(obj, f, v);
 			case EArray(e, index):
 				var arr:Dynamic = expr(e);
+				if(arr == null) error(ECustom('Cannot use [], ${Printer.toString(e)} is null'));
 				var index:Dynamic = expr(index);
 				var isAbstract = arr is IHScriptAbstractBehaviour && cast(arr, IHScriptAbstractBehaviour).hasArr;
 				var map = !isAbstract && isMap(arr) ? getMap(arr) : null;
@@ -656,6 +683,7 @@ class Interp {
 			case EField(e, f, s):
 				var obj = expr(e);
 				if(s && obj == null) return null;
+				if(obj == null) accessNull(e, f);
 				var v:Dynamic = get(obj, f);
 				if (prefix) {
 					v += delta;
@@ -665,6 +693,7 @@ class Interp {
 				return v;
 			case EArray(e, index):
 				var arr:Dynamic = expr(e);
+				if(arr == null) error(ECustom('Cannot use [], ${Printer.toString(e)} is null'));
 				var index:Dynamic = expr(index);
 				if (isMap(arr)) {
 					var map = getMap(arr);
@@ -1505,6 +1534,8 @@ class Interp {
 			}
 
 			variables.set(en.name, enumThingy);
+			for (ef in enumFields)
+				if (!variables.exists(ef.name)) variables.set(ef.name, enumThingy.getEnum(ef.name));
 		}
 	}
 
@@ -1678,7 +1709,9 @@ class Interp {
 						var cl = resolveFieldTypeCached(info.fullPath);
 						if(cl != null) return cl;
 						if(s) return null;
-						error(EUnknownVariable(info.path));
+						// With the first one known it is about what came after
+						final root = info.path.split(".")[0];
+						if(!isDefined(root) && resolve(root, false) == null) error(EUnknownVariable(info.path));
 					}
 					throw exc;
 				}
@@ -1689,6 +1722,7 @@ class Interp {
 						if(cl != null) return cl;
 					}
 					if(s) return null;
+					accessNull(e, f);
 				}
 				return get(field, f);
 			case EBinop(op, e1, e2):
@@ -1764,10 +1798,10 @@ class Interp {
 						var obj:Null<Dynamic> = expr(e);
 						if (obj == null) {
 							if(s) return null;
-							error(EInvalidAccess(f));
+							accessNull(e, f);
 						}
 						final args = __getArgs();
-						return fcall(obj, f, args);
+						return fcall(obj, f, args, e);
 					default:
 						var fn:Dynamic = expr(e);
 						final args = __getArgs();
@@ -1775,7 +1809,8 @@ class Interp {
 						if (fn != null) {
 							var r = tryCallable(fn, args);
 							if (r != null) return r;
-						}
+						} else
+							error(ECustom('Cannot call ${Printer.toString(e)}, it is null'));
 						return call(null, fn, args);
 				}
 			case EIf(econd, e1, e2):
@@ -1932,65 +1967,20 @@ class Interp {
 
 				// TODO: separate this into a function
 				if (isMap) {
-					var isAllString:Bool = true;
-					var isAllInt:Bool = true;
-					var isAllObject:Bool = true;
-					var isAllEnum:Bool = true;
 					var keys:Array<Dynamic> = [];
 					var values:Array<Dynamic> = [];
 
 					for (e in arr) {
 						switch (Tools.expr(e)) {
 							case EBinop(OpArrowFn, eKey, eValue):
-								var key:Dynamic = expr(eKey);
-								var value:Dynamic = expr(eValue);
-								isAllString = isAllString && (key is String);
-								isAllInt = isAllInt && (key is Int);
-								isAllObject = isAllObject && Reflect.isObject(key);
-								isAllEnum = isAllEnum && Reflect.isEnumValue(key);
-								keys.push(key);
-								values.push(value);
+								keys.push(expr(eKey));
+								values.push(expr(eValue));
 							default:
 								throw "=> expected";
 						}
 					}
 
-					if (wantedType != null) {
-						isAllString = isAllString && (
-							wantedType.match(CTPath(["Map"], [CTPath(["String"], _), _])) || wantedType.match(CTPath(["StringMap"], [_]))
-						);
-						isAllInt = isAllInt && (
-							wantedType.match(CTPath(["Map"], [CTPath(["Int"], _), _])) || wantedType.match(CTPath(["IntMap"], [_]))
-						);
-						isAllObject = isAllObject && (
-							wantedType.match(CTPath(["Map"], [CTPath(["Dynamic"], _), _])) || wantedType.match(CTPath(["ObjectMap"], [_, _]))
-						);
-						isAllEnum = isAllEnum && (
-							wantedType.match(CTPath(["Map"], [CTPath(["Enum"], _), _])) || wantedType.match(CTPath(["EnumMap"], [_, _]))
-						);
-
-						if (!isAllString && !isAllInt && !isAllObject && !isAllEnum) {
-							isAllObject = true; // Assume dynamic
-							//throw "Unknown Type Key";
-						}
-					}
-
-					var map:Dynamic = {
-						if (isAllInt)
-							new haxe.ds.IntMap<Dynamic>();
-						else if (isAllString)
-							new haxe.ds.StringMap<Dynamic>();
-						else if (isAllEnum)
-							new haxe.ds.EnumValueMap<Dynamic, Dynamic>();
-						else if (isAllObject)
-							new haxe.ds.ObjectMap<Dynamic, Dynamic>();
-						else
-							throw 'Unknown Type Key';
-					}
-					for (n in 0...keys.length) {
-						setMapValue(getMap(map), keys[n], values[n]);
-					}
-					return map;
+					return makeMap(keys, values, wantedType);
 				} else {
 					var a = [];
 					for (e in arr) {
@@ -2000,6 +1990,7 @@ class Interp {
 				}
 			case EArray(e, index):
 				var arr:Dynamic = expr(e);
+				if(arr == null) error(ECustom('Cannot use [], ${Printer.toString(e)} is null'));
 				var index:Dynamic = expr(index);
 				var r = tryArrayAccessGet(arr, index);
 				if (r != null) return r;
@@ -2066,7 +2057,7 @@ class Interp {
 						switch (Tools.expr(v)) {
 							case ECall(e, params):
 								switch (Tools.expr(e)) {
-									case EField(_, f):
+									case EField(_, f) | EIdent(f):
 										var isScripted:Bool = val is HEnumValue;
 										var valStr:String = '';
 										var valEnum:HEnumValue = null;
@@ -2149,6 +2140,13 @@ class Interp {
 					val = def == null ? null : expr(def);
 				restore(old);
 				return val;
+			case EMeta(":mapOf", args, e):
+				var pairs:Array<Array<Dynamic>> = expr(e);
+				var type = args.length == 0 ? null : switch (Tools.expr(args[0])) {
+					case ECheckType(_, t): t;
+					default: null;
+				}
+				return makeMap([for (p in pairs) p[0]], [for (p in pairs) p[1]], type);
 			case EMeta(a, b, e):
 				var oldAccessor = isBypassAccessor;
 				if(a == ":bypassAccessor") {
@@ -2432,6 +2430,58 @@ class Interp {
 			case EClass(_, _, _, _, _, _): false; // class fields execute in a separate CustomClass interp
 			case EAbstract(_, _, _): true; // conservative: abstract members may close over locals
 		}
+	}
+
+	/** Makes the map that fits the keys, or the type that was asked for. **/
+	function makeMap(keys:Array<Dynamic>, values:Array<Dynamic>, wantedType:Null<CType>):Dynamic {
+		var isAllString:Bool = true;
+		var isAllInt:Bool = true;
+		var isAllObject:Bool = true;
+		var isAllEnum:Bool = true;
+
+		for (key in keys) {
+			isAllString = isAllString && (key is String);
+			isAllInt = isAllInt && (key is Int);
+			isAllObject = isAllObject && Reflect.isObject(key);
+			isAllEnum = isAllEnum && Reflect.isEnumValue(key);
+		}
+
+		if (wantedType != null) {
+			isAllString = isAllString && (
+				wantedType.match(CTPath(["Map"], [CTPath(["String"], _), _])) || wantedType.match(CTPath(["StringMap"], [_]))
+			);
+			isAllInt = isAllInt && (
+				wantedType.match(CTPath(["Map"], [CTPath(["Int"], _), _])) || wantedType.match(CTPath(["IntMap"], [_]))
+			);
+			isAllObject = isAllObject && (
+				wantedType.match(CTPath(["Map"], [CTPath(["Dynamic"], _), _])) || wantedType.match(CTPath(["ObjectMap"], [_, _]))
+			);
+			isAllEnum = isAllEnum && (
+				wantedType.match(CTPath(["Map"], [CTPath(["Enum"], _), _])) || wantedType.match(CTPath(["EnumMap"], [_, _]))
+			);
+
+			if (!isAllString && !isAllInt && !isAllObject && !isAllEnum) {
+				isAllObject = true; // Assume dynamic
+				//throw "Unknown Type Key";
+			}
+		}
+
+		var map:Dynamic = {
+			if (isAllInt)
+				new haxe.ds.IntMap<Dynamic>();
+			else if (isAllString)
+				new haxe.ds.StringMap<Dynamic>();
+			else if (isAllEnum)
+				new haxe.ds.EnumValueMap<Dynamic, Dynamic>();
+			else if (isAllObject)
+				new haxe.ds.ObjectMap<Dynamic, Dynamic>();
+			else
+				throw 'Unknown Type Key';
+		}
+		for (n in 0...keys.length) {
+			setMapValue(getMap(map), keys[n], values[n]);
+		}
+		return map;
 	}
 
 	inline function isMap(o:Dynamic):Bool {
@@ -2738,7 +2788,7 @@ class Interp {
 		usingHandler.registerEntry(name, fn, fields);
 	}
 
-	function fcall(o:Dynamic, f:String, args:Array<Dynamic>):Dynamic {
+	function fcall(o:Dynamic, f:String, args:Array<Dynamic>, ?of:Expr):Dynamic {
 		// Custom logic to handle super calls to prevent infinite recursion
 		if(inCustomClass) {
 			var superCls:Dynamic = scriptObject.__superClass;
@@ -2787,7 +2837,15 @@ class Interp {
 		}
 		#end
 
+		if (func == null)
+			error(ECustom('Cannot call ${of != null ? Printer.toString(of) + '.' : ''}$f, it does not exist or is null'));
+
 		return call(o, func, args);
+	}
+
+	/** Says what was null, as only the name of the field does not help much. **/
+	function accessNull(e:Expr, f:String):Void {
+		error(ECustom('Invalid access to field $f, ${Printer.toString(e)} is null'));
 	}
 
 	inline function call(o:Dynamic, f:Dynamic, args:Array<Dynamic>):Dynamic {

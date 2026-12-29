@@ -520,10 +520,16 @@ class Parser {
 				switch( expr(a[0]) ) {
 					case EFor(_), EWhile(_), EDoWhile(_):
 						var tmp = "__a_" + (uid++);
+						hasPairs = false;
+						var filled = mapCompr(tmp, a[0]);
+						var result = mk(EIdent(tmp), p1);
+						// What is pushed for a map are its keys and values
+						if (hasPairs) result = mk(EMeta(":mapOf", nextType == null ? [] : [mk(ECheckType(mk(EIdent("null"), p1), nextType), p1)], result), p1);
+						hasPairs = false;
 						var e = mk(EBlock([
 							mk(EVar(tmp, null, mk(EArrayDecl([]), p1)), p1),
-							mapCompr(tmp, a[0]),
-							mk(EIdent(tmp),p1),
+							filled,
+							result,
 						]),p1);
 						return parseExprNext(e);
 					default:
@@ -587,6 +593,8 @@ class Parser {
 		return args;
 	}
 
+	var hasPairs:Bool = false;
+
 	function mapCompr( tmp : String, e : Expr ):Expr {
 		if( e == null ) return null;
 		var edef = switch( expr(e) ) {
@@ -602,6 +610,9 @@ class Parser {
 			EBlock([mapCompr(tmp, e)]);
 		case EParent(e2):
 			EParent(mapCompr(tmp, e2));
+		case EBinop(OpArrowFn, key, value):
+			hasPairs = true;
+			ECall( mk(EField(mk(EIdent(tmp), pmin(e), pmax(e)), "push"), pmin(e), pmax(e)), [mk(EArrayDecl([key, value]), pmin(e), pmax(e))]);
 		default:
 			ECall( mk(EField(mk(EIdent(tmp), pmin(e), pmax(e)), "push"), pmin(e), pmax(e)), [e]);
 		}

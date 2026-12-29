@@ -502,7 +502,7 @@ class AsyncInterp extends Interp {
 		}
 	}
 
-	override function fcall( o : Dynamic, f : String, args : Array<Dynamic> ) : Dynamic {
+	override function fcall( o : Dynamic, f : String, args:Array<Dynamic>, ?of:Expr) : Dynamic {
 		var m = Reflect.field(o, f);
 		if( m == null ) {
 			if( f.substr(0, 2) == "a_" ) {

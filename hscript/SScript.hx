@@ -67,6 +67,7 @@ class SScript {
 		parser = new Parser();
 		parser.allowTypes = true;
 		parser.allowMetadata = true;
+		parser.allowRegex = true;
 
 		if (preset) {
 			if (debugTraces) trace('SScript constructor: calling preset()');

@@ -8,6 +8,7 @@ import hscript.Checker;
 import hscript.Parser;
 import hscript.Interp;
 import haxe.unit.*;
+import haxe.Json;
 
 // TODO: tests regex
 class TestHScript extends TestCase {
@@ -602,6 +603,29 @@ class TestHScript extends TestCase {
 		assertScript("TestLambdaClass.makeSum((a, b) -> {return a + (b*2);}, 8, 16)", 40, {"TestLambdaClass": TestLambdaClass});
 	}
 
+	function testClassPathAccess() {
+		assertScript("haxe.Json.stringify({name: 'hscript'})", '{"name":"hscript"}');
+		assertScript('hscript.utils.UsingHandler.defaultExtension.exists("StringTools")', true);
+		assertScript('hscript.Const.CNull', hscript.Expr.Const.CNull);
+		assertScript('TestClass.DEFAULT_NUM', 0xFF);
+		assertScript('TestEnum.ONE', TestEnum.ONE);
+	}
+
+	function testThrowDoesntLeakParam() {
+		assertScript('
+			function a(b) {
+				var b = 12;
+				throw "sure";
+			}
+
+			var b = 1;
+			try {
+				a(621);
+			} catch (e) {}
+			b;
+		', 1);
+	}
+
 	static function main() {
 		#if ((haxe_ver < 4) && php)
 		// uncaught exception: The each() function is deprecated. This message will be suppressed on further calls (errno: 8192)
@@ -627,6 +651,7 @@ class TestHScript extends TestCase {
 }
 @:build(hscript.macros.ClassExtendMacro.build())
 class TestClass {
+	public static var DEFAULT_NUM:Int = 0xFF;
 	private var a:Int;
 	private var b:Int;
 	public function new(a:Int, b:Int) {
@@ -659,4 +684,10 @@ class TestLambdaClass {
 	public static function makeSum(f:Int->Int->Int, a:Int, b:Int):Int {
 		return f(a, b);
 	}
+}
+
+@:keep
+enum TestEnum {
+	ONE;
+	TWO;
 }

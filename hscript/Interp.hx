@@ -954,6 +954,8 @@ class Interp {
 	inline function rethrow(e:Dynamic):Void {
 		#if hl
 		hl.Api.rethrow(e);
+		#elseif neko
+		neko.Lib.rethrow(e);
 		#else
 		throw e;
 		#end
@@ -1849,29 +1851,23 @@ class Interp {
 					}
 					var r:Null<Dynamic> = null;
 					var oldDecl:Int = declared.length;
-					if (inTry)
-						try {
-							r = me.exprReturn(fexpr);
-						} catch (e:Dynamic) {
-							me.locals = old;
-							me.depth = depth;
-							if (pvs != null) paramPool.push(pvs);
-							newLocals.clear();
-							me.localsPool.push(newLocals);
-							#if neko
-							neko.Lib.rethrow(e);
-							#else
-							throw e;
-							#end
-						}
-					else
+
+					inline function __cleanupFrame() {
+						this.restore(oldDecl);
+						if (pvs != null) paramPool.push(pvs);
+						newLocals.clear();
+						me.localsPool.push(newLocals);
+						me.locals = old;
+						me.depth = depth;
+					}
+
+					try {
 						r = me.exprReturn(fexpr);
-					restore(oldDecl);
-					if (pvs != null) paramPool.push(pvs);
-					newLocals.clear();
-					me.localsPool.push(newLocals);
-					me.locals = old;
-					me.depth = depth;
+					} catch (e:Dynamic) {
+						__cleanupFrame();
+						me.rethrow(e);
+					}
+					__cleanupFrame();
 					return r;
 				};
 				var f = Reflect.makeVarArgs(f);

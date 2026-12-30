@@ -1214,7 +1214,7 @@ class Interp {
 	}
 
 	/** Finds the `static inline` variables of a class, and what the abstract of an object adds to it. **/
-	static function getHidden(o:Dynamic, f:String):Dynamic {
+	public static function getHidden(o:Dynamic, f:String):Dynamic {
 		if(o is Class) {
 			final value = constants.get(Type.getClassName(o) + "." + f);
 			return value == null ? null : haxe.Unserializer.run(value);

@@ -45,6 +45,7 @@ class ClassExtendMacro {
 		if (clRef == null) return null; // Do nothing; skip.
 		var cl:ClassType = clRef.get();
 		var fields = Context.getBuildFields();
+		if (!cl.isInterface && !cl.name.endsWith("_Impl_") && !cl.name.endsWith(CLASS_SUFFIX) && !cl.name.endsWith("_HSC")) InheritedFields.add(cl, fields);
 
 		if (cl.isAbstract || cl.isExtern || cl.isFinal || cl.isInterface) return fields;
 		if (!cl.name.endsWith("_Impl_") && !cl.name.endsWith(CLASS_SUFFIX) && !cl.name.endsWith("_HSC")) {
@@ -82,7 +83,7 @@ class ClassExtendMacro {
 				return fields;
 			modifiedClasses.push(fqName);
 
-			var superFields = getInherited(cl);
+			var superFields = InheritedFields.get(cl);
 
 			var shadowClass = macro class {
 
@@ -549,40 +550,6 @@ class ClassExtendMacro {
 		}
 
 		return fields;
-	}
-
-	// shortcut: only these can be overridden without the class having its own, all of them would make every class a lot bigger
-	static final INHERITED:Map<String, Array<String>> = [
-		"flixel.FlxBasic" => ["update", "draw", "destroy", "kill", "revive"],
-		"flixel.FlxState" => ["create"]
-	];
-
-	static function getInherited(cl:ClassType):Array<Field> {
-		var parents:Array<ClassType> = [];
-		var parent = cl.superClass;
-		while(parent != null) {
-			parents.push(parent.t.get());
-			parent = parents[parents.length - 1].superClass;
-		}
-
-		var inherited:Array<Field> = [];
-		for(p in parents) for(name in INHERITED.get(p.pack.concat([p.name]).join(".")) ?? []) {
-			// The closest one says if it can be overridden
-			var field:ClassField = null;
-			for(c in parents) {
-				field = Lambda.find(c.fields.get(), f -> f.name == name);
-				if(field != null) break;
-			}
-			if(field == null || field.isFinal || !field.kind.match(FMethod(MethNormal))) continue;
-			inherited.push({
-				name: name,
-				pos: Context.currentPos(),
-				meta: [],
-				access: [APublic, AOverride],
-				kind: FFun({args: name == "update" ? [{name: "elapsed", type: macro:Float}] : [], ret: macro:Void, expr: macro {}})
-			});
-		}
-		return inherited;
 	}
 
 	static function buildConstructor(constArgs:Array<FunctionArg>):Field {

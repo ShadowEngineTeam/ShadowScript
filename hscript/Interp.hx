@@ -2836,6 +2836,13 @@ class Interp {
 		usingHandler.registerEntry(name, fn, fields);
 	}
 
+	// Functions that the shadow class doesn't override are the original ones already
+	function getSuperFunction(superCls:Dynamic, f:String):Dynamic {
+		final func:Dynamic = UnsafeReflect.field(superCls, '_HX_SUPER__$f') ?? UnsafeReflect.field(superCls, f);
+		if(func == null) error(ECustom('Cannot call super.$f, it does not exist'));
+		return func;
+	}
+
 	function fcall(o:Dynamic, f:String, args:Array<Dynamic>, ?of:Expr):Dynamic {
 		// Custom logic to handle super calls to prevent infinite recursion
 		if(inCustomClass) {
@@ -2844,7 +2851,7 @@ class Interp {
 				if (superCls is CustomClass)
 					return (cast superCls:CustomClass).call(f, args, true);
 				else
-					return UnsafeReflect.callMethodUnsafe(superCls, UnsafeReflect.field(superCls, '_HX_SUPER__$f'), args);
+					return UnsafeReflect.callMethodUnsafe(superCls, getSuperFunction(superCls, f), args);
 			}
 			if (superCls is CustomClass) {
 				superCls = (cast superCls:CustomClass).__superClass;
@@ -2853,7 +2860,7 @@ class Interp {
 						if (superCls is CustomClass)
 							return (cast superCls:CustomClass).call(f, args, true);
 						else
-							return UnsafeReflect.callMethodUnsafe(superCls, UnsafeReflect.field(superCls, '_HX_SUPER__$f'), args);
+							return UnsafeReflect.callMethodUnsafe(superCls, getSuperFunction(superCls, f), args);
 					}
 					superCls = (superCls is CustomClass) ? (cast superCls:CustomClass).__superClass : null;
 				}

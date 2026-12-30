@@ -82,135 +82,7 @@ class ClassExtendMacro {
 				return fields;
 			modifiedClasses.push(fqName);
 
-			var superFields = [];
-			if(false && cl.superClass != null) {
-				var _superFields = cl.superClass.t.get().fields.get();
-				_superFields = []; // Comment to enable super support, (broken)
-
-				function convertField(field:ClassField) {
-					try {
-						var nfield = FixedTypeTools.toSimpleField(field);
-						switch ([field.kind, field.type]) {
-							case [FMethod(kind), TFun(args, ret)]:
-								if(kind == MethInline)
-									nfield.access.push(AInline);
-								if(kind == MethDynamic)
-									nfield.access.push(ADynamic);
-							default:
-						}
-
-						switch(nfield.kind) {
-							case FFun(fun):
-								if (fun.params != null && fun.params.length > 0)
-									return null;
-
-								//sfun.ret = Utils.fixStdTypes(fun.ret);
-
-								var metas = nfield.meta;
-								var defaultValues:Map<String, Dynamic> = [];
-								var defaultEntry = null;
-								var isGeneric = false;
-								for(m in metas) {
-									if(m.name == ":value") {
-										defaultEntry = m;
-										switch(m.params[0].expr) {
-											case EObjectDecl(fields):
-												for(fil in fields)
-													defaultValues[fil.field] = fil.expr;
-											default:
-										}
-									}
-									if(m.name == ":generic")
-										isGeneric = true;
-								}
-								if(isGeneric) return null;
-
-								if(defaultEntry != null)
-									metas.remove(defaultEntry);
-
-								for(arg in fun.args) {
-									var opt = false;
-									if(defaultValues.exists(arg.name)) {
-										arg.value = defaultValues[arg.name];
-										arg.opt = false;
-									}
-
-									arg.type = null;//Utils.fixStdTypes(arg.type);
-
-									//if(arg.opt) {
-									//	if(arg.type.getParameters()[0].name != "Null")
-									//		arg.type = TPath({name: "Null", params: [TPType(arg.type)], pack: []});//macro {Null<Dynamic>};
-									//}
-								}
-
-								trace(nfield.name);
-							default:
-						}
-						return nfield;
-					} catch(e) {
-						trace(field.name, e);
-						return null;
-					}
-				}
-
-				var didPrint = false;
-
-				var fieldNames = [for(f in fields) f.name];
-
-				/*for(field in _superFields) {
-					if(fieldNames.contains(field.name))
-						continue;
-
-					if(!field.kind.match(FMethod(_))) // only catch methods
-						continue;
-
-					if(field.name.startsWith("get_")) {
-						var access = FixedTypeTools.getAccess(field);
-						if(access.contains(AInline) || access.contains(AFinal) || field.isFinal)
-							continue;
-						var name = field.name;
-						superFields.push({
-							name: field.name,
-							pos: field.pos,
-							kind: FFun({
-								ret: null,
-								params: [],
-								expr: macro {
-									return super.$name();
-								},
-								args: []
-							}),
-							access: access,
-							meta: field.meta.get(),
-						});
-						//var f = convertField(field);
-						//if(f != null)
-						//	superFields.push(f);
-						if(field.name == "get_bgColor") {
-							if(!didPrint) {
-								trace(cl.name);
-								didPrint = true;
-							}
-							trace("> " + field.name + " : " + access, field);
-						}
-					}
-
-				}*/
-
-				// want to get this working
-				/*for(field in _superFields) {
-					if(fieldNames.contains(field.name))
-						continue;
-
-					if(!field.kind.match(FMethod(_))) // only catch methods
-						continue;
-
-					var f = convertField(field);
-					if(f != null)
-						superFields.push(f);
-				}*/
-				//superFields = [];
-			}
+			var superFields = getInherited(cl);
 
 			var shadowClass = macro class {
 
@@ -363,7 +235,6 @@ class ClassExtendMacro {
 			], false, true, false);
 			shadowClass.name = '${cl.name}$CLASS_SUFFIX';
 			// really not good solution
-			// shadowClass.meta = [{ name: ":nullSafety", params: [macro Off], pos: Context.currentPos() }];
 			var imports = Context.getLocalImports().copy();
 			Utils.setupMetas(shadowClass, imports);
 			Utils.processImport(imports, "hscript.utils.UnsafeReflect", "UnsafeReflect");
@@ -678,6 +549,40 @@ class ClassExtendMacro {
 		}
 
 		return fields;
+	}
+
+	// shortcut: only these can be overridden without the class having its own, all of them would make every class a lot bigger
+	static final INHERITED:Map<String, Array<String>> = [
+		"flixel.FlxBasic" => ["update", "draw", "destroy", "kill", "revive"],
+		"flixel.FlxState" => ["create"]
+	];
+
+	static function getInherited(cl:ClassType):Array<Field> {
+		var parents:Array<ClassType> = [];
+		var parent = cl.superClass;
+		while(parent != null) {
+			parents.push(parent.t.get());
+			parent = parents[parents.length - 1].superClass;
+		}
+
+		var inherited:Array<Field> = [];
+		for(p in parents) for(name in INHERITED.get(p.pack.concat([p.name]).join(".")) ?? []) {
+			// The closest one says if it can be overridden
+			var field:ClassField = null;
+			for(c in parents) {
+				field = Lambda.find(c.fields.get(), f -> f.name == name);
+				if(field != null) break;
+			}
+			if(field == null || field.isFinal || !field.kind.match(FMethod(MethNormal))) continue;
+			inherited.push({
+				name: name,
+				pos: Context.currentPos(),
+				meta: [],
+				access: [APublic, AOverride],
+				kind: FFun({args: name == "update" ? [{name: "elapsed", type: macro:Float}] : [], ret: macro:Void, expr: macro {}})
+			});
+		}
+		return inherited;
 	}
 
 	static function buildConstructor(constArgs:Array<FunctionArg>):Field {

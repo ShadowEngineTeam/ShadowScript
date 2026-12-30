@@ -29,6 +29,7 @@ class Utils {
 		shadowClass.meta = [];
 		shadowClass.meta.push({name: ":dox", params: [macro hide], pos: Context.currentPos()});
 		shadowClass.meta.push({name: ":noCompletion", params: [], pos: Context.currentPos()});
+		shadowClass.meta.push({name: ":nullSafety", params: [macro Off], pos: Context.currentPos()}); // Libraries can turn it on for their whole package
 		shadowClass.meta.push({name: ':haxe.warning', params: [macro "-WDeprecated"], pos: Context.currentPos()}); // suppresses deprecated messages
 		
 		var module = Context.getModule(Context.getLocalModule());

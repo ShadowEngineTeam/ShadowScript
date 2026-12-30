@@ -130,6 +130,7 @@ Beyond upstream `hscript-improved`, ShadowScript adds:
   - `@:deprecated`: emit a warning when a tagged field is accessed.
   - `@:structInit`: allow constructing a class from a single anonymous-object argument.
 - **Static extensions (`using`) for custom (scripted) classes**, not just real Haxe classes, including `@:noUsing` exclusion on scripted static functions.
+- **Typedefs, `static inline` constants and abstracts of compiled code**: `import flixel.group.FlxGroup`, `FlxSort.ASCENDING`, `new FlxPoint(1, 2).add(3, 4)` (tables made by `TypedefHandler`, constructors and methods by `AbstractHandler`)
 - **Full `Bytes` round-tripping for `EClass`, `EInterface`, `ETypedef`, `EAbstract`, `EPackage`, `EImport`, `ECast`, and `ERegex`** expressions (previously several of these were write-side no-ops in upstream, which corrupted the rest of the byte stream when serialized).
 - Various correctness fixes around compound assignment (`+=` etc.) on arrays/maps/abstract-array-access objects, and the package (`EPackage`) opcode in `Bytes`.
 

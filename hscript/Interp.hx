@@ -1191,6 +1191,50 @@ class Interp {
 		return importRedirects.get(className) ?? className;
 	}
 
+	// Made by `TypedefHandler`. A typedef is an empty string if it's a structure or a function
+	static final typedefs:Map<String, String> = [for(sides in readResource("hscript_typedefs")) sides[0] => sides[1]];
+	static final constants:Map<String, String> = [for(sides in readResource("hscript_constants")) sides[0] => sides[1]];
+	static final abstracts:Map<String, Array<Class<Dynamic>>> = {
+		final map:Map<String, Array<Class<Dynamic>>> = [];
+		for(sides in readResource("hscript_abstracts")) {
+			final shadow = Type.resolveClass(sides[1] + "_HSC");
+			if(shadow == null) continue;
+			if(!map.exists(sides[0])) map.set(sides[0], []);
+			map.get(sides[0]).push(shadow);
+		}
+		map;
+	}
+
+	static function readResource(name:String):Array<Array<String>> {
+		final text = haxe.Resource.getString(name);
+		return text == null || text == "" ? [] : [for(line in text.split("\n")) {
+			final i = line.indexOf("=");
+			[line.substr(0, i), line.substr(i + 1)];
+		}];
+	}
+
+	/** Finds the `static inline` variables of a class, and what the abstract of an object adds to it. **/
+	static function getHidden(o:Dynamic, f:String):Dynamic {
+		if(o is Class) {
+			final value = constants.get(Type.getClassName(o) + "." + f);
+			return value == null ? null : haxe.Unserializer.run(value);
+		}
+		final cls = Type.getClass(o);
+		final shadows = cls == null ? null : abstracts.get(Type.getClassName(cls));
+		if(shadows != null) for(shadow in shadows) {
+			final getter = Reflect.field(shadow, "hget_" + f);
+			if(getter != null) return getter(o);
+			final method = Reflect.field(shadow, "hcall_" + f);
+			if(method != null) return Reflect.makeVarArgs(args -> method(o, args));
+		}
+		return null;
+	}
+
+	/** The type a typedef is, any other name stays the same. **/
+	public static function getTypedef(name:String):String {
+		return typedefs.get(name) ?? name;
+	}
+
 	public var localImportRedirects:Map<String, String>;
 	public function getLocalImportRedirect(className:String):String {
 		className = getImportRedirect(className);
@@ -1303,6 +1347,7 @@ class Interp {
 		// TODO: extract this method
 		function importResolve(__clsName:String):Null<Dynamic> {
 			var _realClassName = getLocalImportRedirect(__clsName);
+			_realClassName = getTypedef(_realClassName);
 			if(isBlocked(_realClassName)) {
 				warn(ECustom('Invalid class: $_realClassName is blacklisted'));
 				return null;
@@ -1314,7 +1359,7 @@ class Interp {
 		}
 
 		var cl = importResolve(realClassName);
-		var en = isBlocked(realClassName) ? null : Tools.safeResolveEnum(realClassName);
+		var en = isBlocked(realClassName) ? null : Tools.safeResolveEnum(getTypedef(realClassName));
 		//trace(realClassName, cl, en, splitClassName);
 
 		// Allow for flixel.ui.FlxBar.FlxBarFillDirection;
@@ -1324,9 +1369,11 @@ class Interp {
 				realClassName = splitClassName.join(".");
 
 				cl = importResolve(realClassName);
-				en = isBlocked(realClassName) ? null : Tools.safeResolveEnum(realClassName);
+				en = isBlocked(realClassName) ? null : Tools.safeResolveEnum(getTypedef(realClassName));
 			}
 		}
+
+		if(cl == null && en == null && typedefs.get(typedefs.exists(oldClassName) ? oldClassName : realClassName) == "") return;
 
 		if(cl == null && en == null) {
 			if(allowStaticImports && oldSplitName.length > 1) { //allows for static imports like "haxe.io.Path.normalize" for both compiled and scripted classes
@@ -2655,6 +2702,7 @@ class Interp {
 		// @:resolve fallback: try resolve if still null
 		if (v == null) {
 			v = tryResolve(o, f);
+			if (v == null) v = getHidden(o, f);
 		}
 
 		return v;
@@ -2863,6 +2911,8 @@ class Interp {
 		}
 		if (c == null)
 			c = resolve(cl);
+		if (c == null)
+			error(ECustom('Cannot make a new $cl, it does not exist or is not imported'));
 		if (c is IHScriptCustomConstructor)
 			return cast(c, IHScriptCustomConstructor).hnew(args);
 		if(UnsafeReflect.isObject(c) && Reflect.isFunction(c.hnew))

@@ -22,6 +22,8 @@
 package hscript;
 import hscript.Expr;
 
+using StringTools;
+
 class Tools {
 
 	public static var keys:Array<String> = [
@@ -176,5 +178,44 @@ class Tools {
 		#else
 		return Type.resolveEnum(name);
 		#end
+	}
+
+	/**
+		Skips optional arguments by their type like Haxe does, so `new Float32Array([1, 2])` doesn't give the array to `elements`
+		@param kinds The type name of each argument, or an empty string if it's required
+	**/
+	public static function fitArguments(args:Array<Dynamic>, kinds:Array<String>):Array<Dynamic> {
+		var fitted:Array<Dynamic> = [];
+		var next = 0;
+		for(kind in kinds) {
+			if(next >= args.length) break;
+			var arg = args[next];
+			var fits = kind == "" || kind == "Dynamic" || arg == null || switch(kind) {
+				case "Int" | "UInt": arg is Int;
+				case "Float": arg is Float;
+				case "Bool": arg is Bool;
+				case "String": arg is String;
+				case "Array": arg is Array;
+				default: !(arg is Array && kinds.contains("Array"));
+			}
+			fitted.push(fits ? arg : null);
+			if(fits) next++;
+		}
+		return next < args.length ? args : fitted;
+	}
+
+	/**
+		If these can be the arguments of an overload
+		@param kinds Their type names, only classes have their package
+	**/
+	public static function areArguments(args:Array<Dynamic>, kinds:Array<String>):Bool {
+		if(args.length > kinds.length) return false;
+		for(i => arg in args) {
+			var kind = kinds[i];
+			if(kind == "Dynamic") continue;
+			if((arg is Float) != ["Int", "UInt", "Float"].contains(kind)) return false;
+			if(arg != null && kind.contains(".") && !Std.isOfType(arg, Type.resolveClass(kind))) return false;
+		}
+		return true;
 	}
 }

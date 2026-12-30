@@ -1,140 +1,73 @@
 package hscript.macros;
 
 #if macro
+import haxe.io.Bytes;
 import haxe.macro.Context;
-import haxe.macro.Expr;
 import haxe.macro.Type;
 import haxe.macro.TypeTools;
 
-using StringTools;
-
+/**
+	Keeps what's gone when the program runs, but that scripts can ask for: what typedefs are, the values of
+	`static inline` variables, and which abstracts are made of a class
+**/
 class TypedefHandler {
 	public static function init() {
-		#if HSCRIPT_TYPEDEF_SUPPORT
-		#if !display
 		if(Context.defined("display")) return;
 		Context.onGenerate(onGenerate);
-		#end
-		#end
 	}
-
-	#if HSCRIPT_TYPEDEF_SUPPORT
-	public static var modifiedTypedefs:Array<String> = [];
 
 	static function onGenerate(types:Array<Type>) {
-		var allowed = Config.ALLOWED_TYPEDEFS;
-		var disallowed = Config.DISALLOW_TYPEDEFS;
-
-		for(t in types) {
-			switch(t) {
-				case TType(ref, _):
-					var td = ref.get();
-					if (td == null) continue;
-
-					var packStr = td.pack.join(".");
-
-					if (allowed != null && allowed.length > 0) {
-						var matches = false;
-						for(allowedPack in allowed) {
-							if (packStr == allowedPack || packStr.startsWith(allowedPack + ".")) {
-								matches = true;
-								break;
-							}
-						}
-						if (!matches) continue;
-					} else if (disallowed != null && disallowed.length > 0) {
-						var matches = false;
-						for(disallowedPack in disallowed) {
-							if (packStr == disallowedPack || packStr.startsWith(disallowedPack + ".")) {
-								matches = true;
-								break;
-							}
-						}
-						if (matches) continue;
-					} else {
-						continue;
-					}
-
-					var underlyingType = TypeTools.toComplexType(td.type);
-					if (underlyingType == null) continue;
-					processTypedef(td, underlyingType);
-				default:
-			}
-		}
-	}
-
-	static function processTypedef(td:DefType, underlyingType:ComplexType) {
-		var path:TypePath = switch(underlyingType) {
-			case TPath(p): p;
-			default: return;
-		}
-
-		var fqName = td.pack.join(".") + "." + td.name;
-		if (modifiedTypedefs.contains(fqName)) return;
-		modifiedTypedefs.push(fqName);
-
-		var classRef = macro $p{path.pack.concat([path.name])};
-
-		var shadowClass:TypeDefinition = {
-			pack: td.pack.copy(),
-			name: td.name + "_HSC",
-			pos: Context.currentPos(),
-			meta: [
-				{name: ":dox", params: [macro hide], pos: Context.currentPos()},
-				{name: ":noCompletion", params: [], pos: Context.currentPos()},
-			],
-			params: null,
-			kind: TDClass(null, [
-				{name: "IHScriptCustomConstructor", pack: ["hscript"], params: []}
-			], false, false, false),
-			fields: [
-				{
-					name: "new",
-					pos: Context.currentPos(),
-					meta: [],
-					kind: FFun({
-						ret: null,
-						params: [],
-						expr: macro {},
-						args: []
-					}),
-					doc: null,
-					access: [APublic]
-				},
-				{
-					name: "hnew",
-					pos: Context.currentPos(),
-					meta: [],
-					kind: FFun({
-						ret: macro: Dynamic,
-						params: [],
-						expr: macro Type.createInstance($e{classRef}, args),
-						args: [
-							{
-								name: "args",
-								opt: false,
-								meta: [],
-								type: macro: Array<Dynamic>
-							}
-						]
-					}),
-					doc: null,
-					access: [APublic]
+		var typedefs = [], constants = [], abstracts = [];
+		for(t in types) switch(t) {
+			case TType(ref, _):
+				var td = ref.get();
+				if(!td.isPrivate) typedefs.push(getPath(td) + "=" + getTarget(t));
+			case TAbstract(_.get() => a, _) if(!a.isPrivate):
+				switch(TypeTools.follow(a.type)) {
+					case TInst(_.get() => c, _) if(!c.kind.match(KTypeParameter(_))): abstracts.push(getPath(c) + "=" + getPath(a));
+					default:
 				}
-			],
-			doc: null
-		};
-
-		var packImport:ImportExpr = {
-			path: [for(m in td.pack) { name: m, pos: Context.currentPos() }],
-			mode: INormal
-		};
-		var haxeImport:ImportExpr = {
-			path: [{name: "Type", pos: Context.currentPos()}],
-			mode: INormal
-		};
-		Context.defineModule(td.pack.join(".") + "." + td.name, [shadowClass], [packImport, haxeImport]);
+			case TInst(_.get() => c, _) if(!c.isPrivate && !c.isExtern):
+				for(f in c.statics.get()) if(f.isPublic && f.kind.match(FVar(AccInline, _))) {
+					var value = getConstant(f.expr());
+					if(value != null) constants.push(getPath(c) + "." + f.name + "=" + haxe.Serializer.run(value));
+				}
+			default:
+		}
+		Context.addResource("hscript_typedefs", Bytes.ofString(typedefs.join("\n")));
+		Context.addResource("hscript_constants", Bytes.ofString(constants.join("\n")));
+		Context.addResource("hscript_abstracts", Bytes.ofString(abstracts.join("\n")));
 	}
-	#end
+
+	// Structures and functions have nothing to import
+	static function getTarget(t:Type):String {
+		return switch(TypeTools.follow(t)) {
+			case TInst(_.get() => c, _) if(!c.kind.match(KTypeParameter(_))): getPath(c);
+			case TEnum(_.get() => e, _): getPath(e);
+			case TAbstract(_.get() => a, _):
+				var real = a.meta.has(":multiType") ? TypeTools.followWithAbstracts(t) : null;
+				switch(real) {
+					case TInst(_.get() => c, _): getPath(c);
+					default: getPath(a);
+				}
+			default: "";
+		}
+	}
+
+	static function getConstant(e:TypedExpr):Dynamic {
+		return switch(e?.expr) {
+			case TConst(TInt(v)): v;
+			case TConst(TFloat(v)): Std.parseFloat(v);
+			case TConst(TString(v)): v;
+			case TConst(TBool(v)): v;
+			case TCast(e, _) | TParenthesis(e) | TMeta(_, e): getConstant(e);
+			case TUnop(OpNeg, _, e): var v:Dynamic = getConstant(e); v == null ? null : -v;
+			default: null;
+		}
+	}
+
+	static function getPath(type:BaseType):String {
+		return type.pack.concat([type.name]).join(".");
+	}
 }
 #end

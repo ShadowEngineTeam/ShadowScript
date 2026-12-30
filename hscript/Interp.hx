@@ -2907,15 +2907,11 @@ class Interp {
 		return UnsafeReflect.callMethodSafe(o, f, args);
 	}
 
-	static var __cnewClassCache:Map<String, Dynamic> = [];
-
 	function cnew(cl:String, args:Array<Dynamic>):Dynamic {
-		var c:Dynamic = __cnewClassCache.get(cl);
-		if (c == null) {
-			c = isBlocked(cl) ? null : Tools.safeResolveClass(cl);
-			if (c != null)
-				__cnewClassCache.set(cl, c);
-		}
+		// The names of the script go first, the program can have a class with the same one
+		var c:Dynamic = customClasses.get(cl) ?? variables.get(cl);
+		if (c == null && !isBlocked(cl))
+			c = Tools.safeResolveClass(cl);
 		if (c == null)
 			c = resolve(cl);
 		if (c == null)

@@ -1742,11 +1742,8 @@ class Interp {
 				restore(old);
 				return v;
 			case EField(e, f, s):
-				#if hscriptPos
-				var fieldNode = curExpr; // the EField node itself; curExpr moves on while expr(e) runs
-				#else
-				var fieldNode:Dynamic = null;
-				#end
+				/* the EField node itself; curExpr moves on while expr(e) runs */
+				final fieldNode = #if hscriptPos curExpr #else null #end;
 				var field:Null<Dynamic>;
 				try {
 					field = expr(e);

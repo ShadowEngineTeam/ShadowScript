@@ -115,6 +115,10 @@ class Parser {
 	var oldTokenMin : Int;
 	var oldTokenMax : Int;
 	var tokens : List<TokenInfo>;
+	/** Where the text is that `interpolateString` is in, the code in it has other positions. **/
+	var stringMin : Int = -1;
+	var stringMax : Int = -1;
+	var stringInput : String;
 	#else
 	static inline var p1 = 0;
 	static inline var tokenMin = 0;
@@ -161,7 +165,7 @@ class Parser {
 	public inline function error( err:#if hscriptPos ErrorDef #else Error #end, pmin:Int, pmax:Int ) {
 		if( !resumeErrors )
 		#if hscriptPos
-		throw new Error(err, pmin, pmax, origin, line);
+		throw new Error(err, stringMin == -1 ? pmin : stringMin, stringMin == -1 ? pmax : stringMax, origin, line, stringMin == -1 ? input : stringInput);
 		#else
 		throw err;
 		#end
@@ -215,6 +219,16 @@ class Parser {
 		return null;
 	}
 
+	/** Like `unexpected`, when it's known what had to be there. **/
+	function missing( wanted:String, tk:Token, ?after:Expr ):Void {
+		if( tk == TEof )
+			unexpected(tk);
+		else if( after != null && pmax(after) > 0 )
+			error(ECustom('Missing "$wanted" after this'),pmax(after),pmax(after));
+		else
+			error(ECustom('Missing "$wanted" before "${tokenString(tk)}"'),tokenMin,tokenMax);
+	}
+
 	@:analyzer(fusion) inline function push(tk: Token):Void {
 		#if hscriptPos
 		tokens.push( { t : tk, min : tokenMin, max : tokenMax } );
@@ -227,12 +241,12 @@ class Parser {
 
 	@:analyzer(fusion) inline function ensure(tk:Token):Void {
 		var t = token();
-		if( t != tk ) unexpected(t);
+		if( t != tk ) missing(tokenString(tk), t);
 	}
 
 	@:analyzer(fusion) inline function ensureToken(tk:Token):Void {
 		var t = token();
-		if( !Type.enumEq(t,tk) ) unexpected(t);
+		if( !Type.enumEq(t,tk) ) missing(tokenString(tk), t);
 	}
 
 	@:analyzer(fusion) inline function maybe(tk:Token):Bool {
@@ -283,6 +297,10 @@ class Parser {
 		if( e == null ) return null;
 		if( pmin == null ) pmin = tokenMin;
 		if( pmax == null ) pmax = tokenMax;
+		if( stringMin != -1 ) {
+			pmin = stringMin;
+			pmax = stringMax;
+		}
 		return { e : e, pmin : pmin, pmax : pmax, origin : origin, line : line };
 		#else
 		return e;
@@ -327,8 +345,10 @@ class Parser {
 		if( tk != TSemicolon && tk != TEof ) {
 			if( isBlock(e) )
 				push(tk);
-			else
+			else if( tk == TPClose || tk == TBkClose )
 				unexpected(tk);
+			else
+				missing(";", tk, e);
 		}
 	}
 
@@ -688,6 +708,10 @@ class Parser {
 			nextIsOverride = true;
 			var nextToken = token();
 			switch(nextToken) {
+				case TId(next = "dynamic" | "abstract"):
+					var str = parseStructure(next); // override dynamic
+					nextIsOverride = false;
+					str;
 				case TId("public"):
 					var str = parseStructure("public"); // override public
 					nextIsOverride = false;
@@ -725,6 +749,10 @@ class Parser {
 			nextIsStatic = true;
 			var nextToken = token();
 			switch(nextToken) {
+				case TId(next = "dynamic" | "abstract"):
+					var str = parseStructure(next); // static dynamic
+					nextIsStatic = false;
+					str;
 				case TId("public"):
 					var str = parseStructure("public"); // static public
 					nextIsStatic = false;
@@ -762,6 +790,10 @@ class Parser {
 			nextIsPublic = true;
 			var nextToken = token();
 			switch(nextToken) {
+				case TId(next = "dynamic" | "abstract"):
+					var str = parseStructure(next); // public dynamic
+					nextIsPublic = false;
+					str;
 				case TId("static"):
 					var str = parseStructure("static"); // public static
 					nextIsPublic = false;
@@ -803,6 +835,10 @@ class Parser {
 			nextIsPrivate = true;
 			var nextToken = token();
 			switch(nextToken) {
+				case TId(next = "dynamic" | "abstract"):
+					var str = parseStructure(next); // private dynamic
+					nextIsPrivate = false;
+					str;
 				case TId("static"):
 					var str = parseStructure("static"); // private static
 					nextIsPrivate = false;
@@ -840,6 +876,10 @@ class Parser {
 			nextIsInline = true;
 			var nextToken = token();
 			switch(nextToken) {
+				case TId(next = "dynamic" | "abstract"):
+					var str = parseStructure(next); // inline dynamic
+					nextIsInline = false;
+					str;
 				case TId("static"):
 					var str = parseStructure("static"); // inline static
 					nextIsInline = false;
@@ -896,6 +936,8 @@ class Parser {
 			var set:Null<FieldPropertyAccess> = null;
 			var hasGetSet:Bool = false;
 			var oldIsVar:Bool = isVar;
+			var isPublic = nextIsPublic, isStatic = nextIsStatic;
+			nextIsPublic = nextIsStatic = false;
 
 			var tk = token();
 			if( tk == TPOpen) {
@@ -947,7 +989,7 @@ class Parser {
 
 			nextType = null;
 			if(isVar) isVar = false;
-			mk(EVar(ident, t, e, nextIsPublic, nextIsStatic, nextIsPrivate, id == "final", nextIsInline, get, set, oldIsVar), p1, (e == null) ? tokenMax : pmax(e));
+			mk(EVar(ident, t, e, isPublic, isStatic, nextIsPrivate, id == "final", nextIsInline, get, set, oldIsVar), p1, (e == null) ? tokenMax : pmax(e));
 		case "while":
 			var econd = parseExpr();
 			var e = parseExpr();
@@ -993,7 +1035,12 @@ class Parser {
 				default: push(tk);
 			}
 			parseParams();
+			// They are only for the function, not for what is in it
+			var isPublic = nextIsPublic, isStatic = nextIsStatic;
+			nextIsPublic = nextIsStatic = false;
 			var inf = parseFunctionDecl();
+			nextIsPublic = isPublic;
+			nextIsStatic = isStatic;
 
 			var tk = token();
 			push(tk);
@@ -1143,8 +1190,11 @@ class Parser {
 			push(tk);
 			mk(EClass(name, fields, extend, interfaces, nextIsFinal, nextIsPrivate), p1);
 
+		case "untyped":
+			parseExpr();
 		case "interface":
 			var name = getIdent();
+			parseParams();
 			var extend:Array<String> = [];
 			if(maybe(TId("extends"))) {
 				while(true) {
@@ -1160,21 +1210,16 @@ class Parser {
 			}
 			var fields = [];
 			ensure(TBrOpen);
-			var tk2:Token = null;
-			while(true) {
+			allowNoBody = true;
+			while( !maybe(TBrClose) && !(resumeErrors && maybe(TEof)) )
 				parseFullExpr(fields);
-				tk2 = token();
-				if(tk2 == TBrClose || (resumeErrors && tk2 == TEof))
-					break;
-				push(tk2);
-			}
-			tk2 = token();
-			push(tk2);
+			allowNoBody = false;
 			mk(EInterface(name, fields, extend.length > 0 ? extend : null), p1);
 
 		case "enum":
 			var isAbstract = maybe(TId("abstract"));
 			var name = getIdent();
+			parseParams();
 			var underlyingType:CType = null;
 			
 			if(isAbstract) {
@@ -1188,6 +1233,7 @@ class Parser {
 						t = token();
 					}
 				}
+				parseConversions();
 			}
 
 			ensure(TBrOpen);
@@ -1270,7 +1316,21 @@ class Parser {
 			// combine in package for resolve later
 			mk(ETypedef(name, t), p1);
 		case "abstract":
+			if( maybe(TId("class")) )
+				return parseStructure("class");
+			var modifier = token();
+			push(modifier);
+			switch( modifier ) {
+				case TId(next = "function" | "public" | "private"): // a function of an abstract class
+					token();
+					allowNoBody = true;
+					var e = parseStructure(next);
+					allowNoBody = false;
+					return e;
+				default:
+			}
 			var name = getIdent();
+			parseParams();
 			var underlyingType:CType = null;
 			if( maybe(TPOpen) ) {
 				if(allowTypes) {
@@ -1282,6 +1342,7 @@ class Parser {
 						tk = token();
 				}
 			}
+			parseConversions();
 			var fields:Array<Expr> = [];
 			if( maybe(TBrOpen) ) {
 				while( true ) {
@@ -1313,7 +1374,7 @@ class Parser {
 			var nextToken = token();
 			switch(nextToken) {
 				case TId("var"): parseStructure("var");
-				case TId("function"): parseStructure("function");
+				case TId(next = "function" | "public" | "private" | "static" | "override"): parseStructure(next);
 				default: unexpected(nextToken); null;
 			}
 		case "overload":
@@ -1439,7 +1500,7 @@ class Parser {
 						cases.push(c);
 						disableOrOp = true;
 						while( true ) {
-							var e = parseExpr();
+							var e = maybe(TId("var")) ? mk(EVar(getIdent())) : parseExpr();
 							c.values.push(e);
 							tk = token();
 							switch( tk ) {
@@ -1613,6 +1674,15 @@ class Parser {
 		return args;
 	}
 
+	/** If a function can end without doing anything, as in an interface. **/
+	var allowNoBody:Bool = false;
+
+	/** `from Int to Int` of an abstract, a script has no types to convert. **/
+	function parseConversions():Void {
+		while( maybe(TId("from")) || maybe(TId("to")) )
+			parseType();
+	}
+
 	function parseFunctionDecl():FunctionDecl {
 		ensure(TPOpen);
 		var args = parseFunctionArgs();
@@ -1623,6 +1693,10 @@ class Parser {
 				push(tk);
 			else
 				ret = parseType();
+		}
+		if( allowNoBody && maybe(TSemicolon) ) {
+			push(TSemicolon);
+			return { args : args, ret : ret, body : mk(EBlock([])) };
 		}
 		return { args : args, ret : ret, body : parseExpr() };
 	}
@@ -1824,14 +1898,17 @@ class Parser {
 		if( tk == etk )
 			return args;
 		push(tk);
+		var oldoo = disableOrOp;
+		disableOrOp = false;
 		while( true ) {
 			args.push(parseExpr());
 			tk = token();
 			if( tk == etk )
 				break;
 			if( tk != TComma )
-				unexpected(tk);
+				missing(tokenString(etk), tk);
 		}
+		disableOrOp = oldoo;
 		return args;
 	}
 	
@@ -1878,8 +1955,18 @@ class Parser {
 				var prevReadPos = readPos; // a bit stupid innit???
 				#if hscriptPos
 				var prevOrigin = origin;
+				var outer = stringMin == -1;
+				if (outer) {
+					stringMin = tokenMin;
+					stringMax = tokenMax;
+					stringInput = input;
+				}
 				#end
 				var expr = parseString('($exprStr)' #if hscriptPos, origin #end);
+				#if hscriptPos
+				if (outer)
+					stringMin = stringMax = -1;
+				#end
 				readPos = prevReadPos; // rolling back parser state because otherwise we get problems...
 				input = prevInput;
 				char = prevChar;
@@ -1899,13 +1986,10 @@ class Parser {
 				}
 				exprs.push(mk(EIdent(ident)));
 			}
-			else if (next == '$') {
-				var secondToNext: String = s.charAt(pos);
-				if (secondToNext == "$") { // if its another dollar, skip...
-					s = pre + s.substr(pos, pos + 1); // remove $ ahead of the current one
-					break;
-				}
+			else {
 				exprs.push(mk(EConst(CString(pre + '$'))));
+				if (next == '$') // `$$` is for a single one
+					pos++;
 			}
 			s = s.substr(pos++);
 			dollarPos = s.indexOf('$');
@@ -1914,6 +1998,9 @@ class Parser {
 			return mk(EConst(CString(s)));
 		} else {
 			exprs.push(mk(EConst(CString(s))));
+			// Two values would be added up as numbers
+			if (!Tools.expr(exprs[0]).match(EConst(CString(_))) && !Tools.expr(exprs[1]).match(EConst(CString(_))))
+				exprs.unshift(mk(EConst(CString(''))));
 			var expr:Null<Expr> = exprs.shift();
 			while(true) {
 				if(exprs.length == 0) break;

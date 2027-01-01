@@ -503,21 +503,28 @@ class Printer {
 		return new Printer().exprToString(e);
 	}
 
-	public static function errorToString( e : Expr.Error ):String {
-		var message = switch( #if hscriptPos e.e #else e #end ) {
-			case EInvalidChar(c): "Invalid character: '"+(StringTools.isEof(c) ? "EOF (End Of File)" : String.fromCharCode(c))+"' ("+c+")";
-			case EUnexpected(s): "Unexpected token: \""+s+"\"";
-			case EUnterminatedString: "Unterminated string";
-			case EUnterminatedComment: "Unterminated comment";
-			case EInvalidPreprocessor(str): "Invalid preprocessor (" + str + ")";
-			case EUnknownVariable(v): "Unknown variable: "+v;
-			case EInvalidIterator(v): "Invalid iterator: "+v;
-			case EInvalidOp(op): "Invalid operator: "+op;
-			case EInvalidAccess(f): "Invalid access to field " + f;
+	/** What went wrong in plain words, without where. **/
+	public static function errorMessage( e : #if hscriptPos ErrorDef #else Error #end ):String {
+		return switch( e ) {
+			case EInvalidChar(c) if( StringTools.isEof(c) ): "The script ends too early, something isn't closed";
+			case EUnexpected("<eof>"): "The script ends too early, something isn't closed, like a { or (";
+			case EInvalidChar(c): 'Unexpected character "${String.fromCharCode(c)}"';
+			case EUnexpected(s): 'Unexpected "$s"';
+			case EUnterminatedString: "This text isn't closed, it needs a quote at the end";
+			case EUnterminatedComment: "This comment isn't closed, it needs a */ at the end";
+			case EInvalidPreprocessor(str): 'Invalid conditional: $str';
+			case EUnknownVariable(v): 'Unknown variable "$v"';
+			case EInvalidIterator(v): v == null ? "Cannot loop through this, it is null" : 'Cannot loop through $v';
+			case EInvalidOp(op): 'Invalid operator "$op"';
+			case EInvalidAccess(f): 'Cannot get "$f" of something that is null';
 			case ECustom(msg): msg;
-			case EInvalidClass(cla): "Invalid class: " + cla + " was not found.";
-			case EAlreadyExistingClass(cla): 'Custom Class named $cla already exists.';
+			case EInvalidClass(cla): 'Unknown class "$cla"';
+			case EAlreadyExistingClass(cla): 'There is already a class "$cla"';
 		};
+	}
+
+	public static function errorToString( e : Expr.Error ):String {
+		var message = errorMessage(#if hscriptPos e.e #else e #end);
 		#if hscriptPos
 		return e.origin + ":" + e.line + ": " + message;
 		#else

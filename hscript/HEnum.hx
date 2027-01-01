@@ -9,8 +9,12 @@ import hscript.utils.UnsafeReflect;
 @:structInit
 class HEnum implements IHScriptCustomBehaviour {
 	var enumValues(default, null) = {};
+	/** The names in the order of the script, the fields of an object don't always keep it. **/
+	public final names:Array<String> = [];
 
 	public function setEnum(name:String, enumValue:Dynamic):Void {
+		if (!names.contains(name))
+			names.push(name);
 		UnsafeReflect.setField(enumValues, name, enumValue);
 	}
 
@@ -25,6 +29,12 @@ class HEnum implements IHScriptCustomBehaviour {
 	}
 
 	public function hget(name:String):Dynamic {
+		// `Color.createByName('Red')` and the others of haxe.EnumTools
+		if (!names.contains(name)) {
+			final method:Dynamic = UnsafeReflect.field(EnumTools, name);
+			if (method != null)
+				return Reflect.makeVarArgs(args -> Reflect.callMethod(null, method, ([this] : Array<Dynamic>).concat(args)));
+		}
 		return getEnum(name);
 	}
 
@@ -62,19 +72,20 @@ class HEnumValue {
 			return false;
 
 		for (i in 0...args.length)
-			if (args[i] != other.args[i])
+			if (!EnumValueTools.same(args[i], other.args[i]))
 				return false;
 
 		return true;
 	}
 }
 
+@:keep
 @:nullSafety
 class EnumTools {
 	public static function getConstructors(e:Dynamic):Array<String> {
 		if(Std.isOfType(e, HEnum)) {
 			var henum:HEnum = cast e;
-			return UnsafeReflect.fields(henum.getEnumValues());
+			return henum.names.copy();
 		}
 		return Type.getEnumConstructs(cast e);
 	}
@@ -88,7 +99,7 @@ class EnumTools {
 			if(Std.isOfType(constructor, HEnumValue))
 				return constructor;
 			if(Reflect.isFunction(constructor))
-				return constructor(params == null ? [] : params);
+				return Reflect.callMethod(null, constructor, params == null ? [] : params);
 			throw 'Invalid constructor type';
 		}
 		return Type.createEnum(cast e, constr, params);
@@ -105,8 +116,18 @@ class EnumTools {
 	}
 }
 
+@:keep
 @:nullSafety
 class EnumValueTools {
+	/** `==`, and for enum values if they have the same arguments. **/
+	public static function same(a:Dynamic, b:Dynamic):Bool {
+		if (a == b)
+			return true;
+		if (a is HEnumValue)
+			return b is HEnumValue && (cast a : HEnumValue).compare(cast b);
+		return Reflect.isEnumValue(a) && Reflect.isEnumValue(b) && Type.enumEq(a, b);
+	}
+
 	public static function getType(e:Dynamic):Null<String> {
 		if(Std.isOfType(e, HEnumValue)) {
 			var hv:HEnumValue = cast e;

@@ -131,11 +131,12 @@ class SScript {
 
 			try {
 				var expr:Expr = parser.parseString(script, origin);
+				interp.addSource(script);
 				var r = interp.execute(expr);
 				returnValue = r;
 				if (traces) trace('SScript execute: success');
-			} catch (e:Dynamic) {
-				parsingException = SScriptException.fromDynamic(e);
+			} catch (e) {
+				parsingException = new SScriptException(locate(e));
 				returnValue = null;
 				if (traces) trace('SScript execute error: $e');
 			}
@@ -288,6 +289,11 @@ class SScript {
 		return interp.variables.get(key);
 	}
 
+	/** Says where in the script an error happened, with the line and what could have been meant. **/
+	function locate(e:Exception):Exception {
+		return interp == null ? e : new Exception(interp.describe(@:privateAccess e.unwrap()), e);
+	}
+
 	public function call(func:String, ?args:Array<Dynamic>):FunctionCall {
 		if (_destroyed)
 			return {
@@ -389,7 +395,7 @@ class SScript {
 				exceptions = new Array();
 				pushedExceptions = new Array();
 			}
-			exceptions.insert(0, SScriptException.fromDynamic(e));
+			exceptions.insert(0, new SScriptException(locate(e)));
 		}
 
 		return result(succeeded, returnValue);
@@ -550,6 +556,7 @@ class SScript {
 				}
 
 				var expr:Expr = parser.parseString(script, og);
+				interp.addSource(script);
 				var r = interp.execute(expr);
 				returnValue = r;
 				
@@ -560,9 +567,9 @@ class SScript {
 					else
 						trace('SScript doString executed in ${execTime}s');
 				}
-			} catch (e:Dynamic) {
+			} catch (e) {
 				script = "";
-				parsingException = SScriptException.fromDynamic(e);
+				parsingException = new SScriptException(locate(e));
 				returnValue = null;
 				if (traces) {
 					trace('SScript doString error: $e');

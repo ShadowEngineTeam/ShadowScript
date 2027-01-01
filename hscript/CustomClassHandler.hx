@@ -1,6 +1,7 @@
 package hscript;
 
 import hscript.Expr;
+import hscript.utils.ErrorTools;
 import hscript.utils.UnsafeReflect;
 
 /**
@@ -47,9 +48,23 @@ class CustomClassHandler implements IHScriptCustomConstructor implements IHScrip
 		initStatic();
 	}
 
+	/** If this is the class or interface, or has it above. **/
+	public function isTypeOf(type:Dynamic):Bool {
+		if (type is CustomClassHandler ? name == (cast type:CustomClassHandler).name : false)
+			return true;
+		if (interfaces != null)
+			for (i in interfaces) {
+				var found:Dynamic = ogInterp.variables.get(i);
+				if (found is HInterface && (cast found:HInterface).isTypeOf(type))
+					return true;
+			}
+		return cl is CustomClassHandler && (cast cl:CustomClassHandler).isTypeOf(type);
+	}
+
 	@:access(hscript.Interp)
 	function initStatic() {
 		__interp = new Interp();
+		__interp.joinScript(ogInterp);
 		__interp.errorHandler = ogInterp.errorHandler;
 		__interp.importFailedCallback = ogInterp.importFailedCallback;
 
@@ -188,7 +203,7 @@ class CustomClassHandler implements IHScriptCustomConstructor implements IHScrip
 		if(hasField(name)) {
             return getField(name);
         }
-		throw "field '"+ name+ "' does not exist in class '"+ this.name+ "'";
+		throw ErrorTools.noField(this, this.name, name);
 		return null;
 	}
 
@@ -196,7 +211,7 @@ class CustomClassHandler implements IHScriptCustomConstructor implements IHScrip
 		if(hasField(name))
 			return setField(name, val);
 
-		throw "field '"+ name+ "' does not exist in class '"+ this.name+ "'";
+		throw ErrorTools.noField(this, this.name, name);
 		return null;
 	}
 

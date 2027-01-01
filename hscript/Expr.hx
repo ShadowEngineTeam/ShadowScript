@@ -21,6 +21,8 @@
  */
 package hscript;
 
+import hscript.utils.ErrorTools;
+
 typedef Int8 = #if cpp cpp.Int8 #elseif java java.Int8 #elseif cs cs.Int8 #else Int #end;
 typedef Int16 = #if cpp cpp.Int16 #elseif java java.Int16 #elseif cs cs.Int16 #else Int #end;
 typedef Int32 = #if cpp cpp.Int32 #else Int #end;
@@ -318,15 +320,30 @@ class Error {
 	public var pmax : Int;
 	public var origin : String;
 	public var line : Int;
-	public function new(e, pmin, pmax, origin, line) {
+	/** The text of the script, when it's known. **/
+	public var source : Null<String>;
+	/** Finds what could have been meant. It takes a while, so only for an error that is shown. **/
+	public var hint : Null<Void->Null<String>>;
+	public function new(e, pmin, pmax, origin, line, ?source) {
 		this.e = e;
 		this.pmin = pmin;
 		this.pmax = pmax;
 		this.origin = origin;
 		this.line = line;
+		this.source = source;
 	}
 	public function toString(): String {
 		return Printer.errorToString(this);
+	}
+	/** `toString()` with a hint and the line of the script, and a `^` under what is wrong if that's known. **/
+	public function describe( caret = true ): String {
+		if( source != null )
+			line = ErrorTools.lineAt(source, pmin);
+		var text = toString();
+		final help = hint == null ? null : hint();
+		if( help != null )
+			text += (StringTools.endsWith(text, ".") ? " " : ". ") + help;
+		return source == null ? text : text + ErrorTools.quote(source, pmin, caret);
 	}
 }
 enum ErrorDef {

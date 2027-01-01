@@ -33,6 +33,9 @@ import haxe.Exception;
 import haxe.ds.StringMap;
 import haxe.ds.ObjectMap;
 import hscript.HEnum.HEnumValue;
+import hscript.HEnum.EnumTools;
+import hscript.HEnum.EnumValueTools;
+import hscript.utils.ErrorTools;
 import haxe.CallStack;
 import hscript.utils.UsingHandler;
 import hscript.utils.UnsafeReflect;
@@ -260,6 +263,32 @@ class Interp {
 	var curExpr:Expr;
 	#end
 
+	/** The values of every `enum abstract`, a `case` can have them without the name of the type. **/
+	var abstractValues:Map<String, Dynamic> = [];
+	/** The `static var` of functions, by where they are in the script. **/
+	var staticLocals:ObjectMap<Dynamic, DeclaredVar> = new ObjectMap();
+	/** If this runs the fields of a custom class. **/
+	var isClassBody:Bool = false;
+
+	/** The text of the script, to show the line of an error. **/
+	var source(default, null):Null<String>;
+	var hasSource:Bool = false;
+
+	/** Functions of an older text can still run, so the line can't be shown with more than one. **/
+	public function addSource(text:String):Void {
+		source = hasSource && source != text ? null : text;
+		hasSource = true;
+	}
+
+	/** Runs the code of a class that was declared by `owner`. **/
+	function joinScript(owner:Interp):Void {
+		source = owner.source;
+		hasSource = owner.hasSource;
+		abstractValues = owner.abstractValues;
+		staticLocals = owner.staticLocals;
+		isClassBody = true;
+	}
+
 	public function new() {
 		locals = new Map();
 		declared = [];
@@ -327,19 +356,71 @@ class Interp {
 			case EIdent("Dynamic"):
 				Std.isOfType(expr1, Dynamic);
 			default:
-				var expr2:Dynamic = expr(e2);
-				if(expr2 != null) {
-					if(expr1 is CustomClass && expr2 is CustomClassHandler) {
-						var objName = cast(expr1, CustomClass).className;
-						var clsName = cast(expr2, CustomClassHandler).name;
-						objName == clsName;
-					}
-					else 
-						Std.isOfType(expr1, expr2);
-				}
-				else 
-					false;
+				isInstance(expr1, expr(e2));
 		}
+	}
+
+	/** Like `Std.isOfType`, but it knows the classes and interfaces of scripts. **/
+	static function isInstance(v:Dynamic, type:Dynamic):Bool {
+		if (v == null || type == null)
+			return false;
+		if (type is CustomClassHandler || type is HInterface) {
+			var object = getScripted(v);
+			return object != null && object.__class.isTypeOf(type);
+		}
+		if (v is CustomClass)
+			v = (cast v:CustomClass).getSuperclass();
+		return Std.isOfType(v, type);
+	}
+
+	/** The object of a script class, also from the real object it extends. **/
+	static function getScripted(v:Dynamic):Null<CustomClass> {
+		if (!(v is CustomClass)) {
+			if (!(v is IHScriptCustomClassBehaviour))
+				return null;
+			var interp = (cast v:IHScriptCustomClassBehaviour).__interp;
+			v = interp == null ? null : interp.scriptObject;
+			if (!(v is CustomClass))
+				return null;
+		}
+		return cast (cast v:CustomClass).getUpperClass();
+	}
+
+	/** What `Std` and `Type` do with the classes and enums of scripts, they only know the real ones. **/
+	static function callReflection(f:String, args:Array<Dynamic>):Dynamic {
+		var a:Dynamic = args[0], b:Dynamic = args[1];
+		if (b is CustomClassHandler || b is HInterface) {
+			if (f == "isOfType" || f == "is")
+				return isInstance(a, b);
+			if (f == "downcast")
+				return isInstance(a, b) ? getScripted(a) : null;
+		}
+		if (a is CustomClassHandler) {
+			if (f == "createInstance")
+				return (cast a:CustomClassHandler).hnew(b == null ? [] : b);
+			if (f == "getClassName")
+				return (cast a:CustomClassHandler).name;
+		}
+		if (a is CustomClass && f == "getClass")
+			return (cast a:CustomClass).__class;
+		if (a is HEnumValue) {
+			switch (f) {
+				case "enumConstructor": return EnumValueTools.getName(a);
+				case "enumIndex": return EnumValueTools.getIndex(a);
+				case "enumParameters": return EnumValueTools.getParameters(a);
+				case "enumEq": return EnumValueTools.equals(a, b);
+				default:
+			}
+		}
+		if (a is HEnum) {
+			switch (f) {
+				case "getEnumConstructs": return EnumTools.getConstructors(a);
+				case "createEnum": return EnumTools.createByName(a, b, args[2]);
+				case "createEnumIndex": return EnumTools.createByIndex(a, b, args[2]);
+				default:
+			}
+		}
+		return _ASSIGN_FALLBACK;
 	}
 
 	public function varExists(name:String):Bool {
@@ -834,25 +915,76 @@ class Interp {
 		return resolve(n, false) != null;
 	}
 
-	function matchPatternValue(p:Expr, v:Dynamic):Bool {
-		return switch (Tools.expr(p)) {
-			case EIdent("_"): true;
-			case EIdent(n) if (isDefined(n)): resolve(n) == v;
+	/** In the arguments of an enum a name only compares if it's an enum value too, others are new variables. **/
+	function matchPatternValue(p:Expr, v:Dynamic, inEnum:Bool = false):Bool {
+		switch (Tools.expr(p)) {
+			case EIdent("_"):
+				return true;
 			case EIdent(n):
-				declared.push({n: n, old: locals.get(n), depth: depth});
-				locals.set(n, {r: v, depth: innerDepth(), isFinal: false});
-				true;
-			case EConst(CInt(i)): v == i;
-			case EConst(CFloat(f)): v == f;
-			case EConst(CString(s)): v == s;
+				var known:Dynamic = resolve(n, false);
+				if (inEnum ? (known is HEnumValue || Reflect.isEnumValue(known)) : known != null)
+					return EnumValueTools.same(known, v);
+				capture(n, v);
+				return true;
+			case EVar(n): // `case var n`
+				capture(n, v);
+				return true;
+			case EConst(CInt(i)):
+				return v == i;
+			case EConst(CFloat(f)):
+				return v == f;
+			case EConst(CString(s)):
+				return v == s;
+			case EParent(p):
+				return matchPatternValue(p, v, inEnum);
 			case EArrayDecl(elements):
-				if (!(v is Array)) return false;
-				return matchArrayPattern(cast v, elements);
+				return v is Array && matchArrayPattern(cast v, elements);
 			case EObject(fields):
-				return matchObjectPattern(v, fields);
+				return v != null && !(v is Array) && !(v is String) && !(v is Bool) && !(v is Float) && matchObjectPattern(v, fields);
+			case ECall(e, params):
+				return switch (Tools.expr(e)) {
+					case EField(_, f) | EIdent(f): matchEnumPattern(v, f, params);
+					default: false;
+				}
+			case EBinop(OpOr, p1, p2):
+				var saved = declared.length;
+				if (matchPatternValue(p1, v, inEnum))
+					return true;
+				restore(saved);
+				return matchPatternValue(p2, v, inEnum);
+			case EBinop(OpAssign, name, p):
+				switch (Tools.expr(name)) {
+					case EIdent(n) if (matchPatternValue(p, v, inEnum)):
+						capture(n, v);
+						return true;
+					default:
+						return false;
+				}
+			case EBinop(OpArrowFn, e, p): // `_.length => 3`
+				capture("_", v);
+				return matchPatternValue(p, expr(e));
 			default:
-				expr(p) == v;
+				return EnumValueTools.same(expr(p), v);
 		}
+	}
+
+	function capture(n:String, v:Dynamic):Void {
+		declared.push({n: n, old: locals.get(n), depth: depth});
+		locals.set(n, {r: v, depth: innerDepth(), isFinal: false});
+	}
+
+	function matchEnumPattern(v:Dynamic, name:String, params:Array<Expr>):Bool {
+		if (!(v is HEnumValue) && !Reflect.isEnumValue(v) || EnumValueTools.getName(v) != name)
+			return false;
+		var args = EnumValueTools.getParameters(v);
+		var saved = declared.length;
+		for (i => p in params) {
+			if (!matchPatternValue(p, args[i], true)) {
+				restore(saved);
+				return false;
+			}
+		}
+		return true;
 	}
 
 	function matchArrayPattern(val:Array<Dynamic>, elements:Array<Expr>):Bool {
@@ -877,21 +1009,6 @@ class Interp {
 			}
 		}
 		return true;
-	}
-
-	function matchOrPattern(e:Expr, val:Dynamic):Bool {
-		var tk = Tools.expr(e);
-		return switch (tk) {
-			case EBinop(OpOr, e1, e2):
-				var saved = declared.length;
-				if (matchOrPattern(e1, val)) true;
-				else {
-					restore(saved);
-					matchOrPattern(e2, val);
-				}
-			default:
-				matchPatternValue(e, val);
-		}
 	}
 
 	public static function getMetas(val:Dynamic):Array<Dynamic> {
@@ -1010,7 +1127,7 @@ class Interp {
 	}
 
 	public inline function error(e:#if hscriptPos ErrorDef #else Error #end, rethrow = false):Dynamic {
-		#if hscriptPos var e = new Error(e, curExpr.pmin, curExpr.pmax, curExpr.origin, curExpr.line); #end
+		#if hscriptPos var e = makeError(e); #end
 
 		if(!rethrow) 
 			throw e;
@@ -1021,12 +1138,58 @@ class Interp {
 	}
 
 	public inline function warn(e:#if hscriptPos ErrorDef #else Error #end) {
-		#if hscriptPos var e = new Error(e, curExpr.pmin, curExpr.pmax, curExpr.origin, curExpr.line); #end
+		#if hscriptPos var e = makeError(e); #end
 		
 		if(warnHandler != null)
 			warnHandler(e);
 		else
 			trace('[ Warning ] ${Printer.errorToString(e)}');
+	}
+
+	#if hscriptPos
+	function makeError(e:ErrorDef, ?hint:Void->Null<String>):Error {
+		var error = new Error(e, curExpr.pmin, curExpr.pmax, curExpr.origin, curExpr.line, source);
+		error.hint = hint;
+		return error;
+	}
+	#end
+
+	/** Everything there is to know about something that went wrong in this script, with the line of it. **/
+	public function describe(e:Dynamic):String {
+		#if hscriptPos
+		if (e is Error)
+			return (cast e:Error).describe();
+		#else
+		if (e is Error)
+			return Printer.errorToString(e);
+		#end
+		var text = e is Exception ? (cast e:Exception).message : Std.string(e);
+		if (~/^Null (Object Reference|Access|Function Pointer)/.match(text))
+			text = 'Something in this line is null ($text)';
+		#if hscriptPos
+		if (curExpr != null)
+			return makeError(ECustom(text)).describe(false);
+		#end
+		return text;
+	}
+
+	function unknownVariable(id:String):Void {
+		#if hscriptPos
+		var name = id.split(".")[0];
+		var names = [for (n => l in locals) if (l != null) n];
+		throw makeError(EUnknownVariable(id), () -> ErrorTools.findImport(name) ?? ErrorTools.didYouMean(name, names.concat(getNames())));
+		#else
+		error(EUnknownVariable(id));
+		#end
+	}
+
+	/** Every name the script can use, other than the variables of a function. **/
+	function getNames():Array<String> {
+		var names = ErrorTools.fieldsOf(specialObject.obj).concat(ErrorTools.fieldsOf(__staticOwner));
+		for (map in ([variables, publicVariables, staticVariables, customClasses, __instanceFields]:Array<Map<String, Dynamic>>))
+			if (map != null)
+				for (name in map.keys()) names.push(name);
+		return names;
 	}
 
 	inline function rethrow(e:Dynamic):Void {
@@ -1090,14 +1253,9 @@ class Interp {
 						obj.__allowSetGet = true;
 						res;
 					case VNotFound:
-						var cached = __typeResolveCache.get(id);
-						if (cached != null) return cached;
-						var cl = isBlocked(id) ? null : Tools.safeResolveClass(id);
-						if(cl != null) { __typeResolveCache.set(id, cl); return cl; }
-						var en = isBlocked(id) ? null : Tools.safeResolveEnum(id);
-						if(en != null) { __typeResolveCache.set(id, en); return en; }
-						if (doException) error(EUnknownVariable(id));
-						null;
+						var type = resolveType(id);
+						if (type == null && doException) unknownVariable(id);
+						type;
 				}
 			}
 		}
@@ -1204,15 +1362,22 @@ class Interp {
 		}
 
 		varLocationCache.set(id, VNotFound);
-		var cached = __typeResolveCache.get(id);
-		if (cached != null) return cached;
-		var cl = isBlocked(id) ? null : Tools.safeResolveClass(id);
-		if(cl != null) { __typeResolveCache.set(id, cl); return cl; }
-		var en = isBlocked(id) ? null : Tools.safeResolveEnum(id);
-		if(en != null) { __typeResolveCache.set(id, en); return en; }
-		if (doException)
-			error(EUnknownVariable(id));
-		return null;
+		var type = resolveType(id);
+		if (type == null && doException)
+			unknownVariable(id);
+		return type;
+	}
+
+	function resolveType(id:String):Dynamic {
+		var type:Dynamic = __typeResolveCache.get(id);
+		if (type == null && !isBlocked(id)) {
+			type = Tools.safeResolveClass(id);
+			if (type == null)
+				type = Tools.safeResolveEnum(id);
+			if (type != null)
+				__typeResolveCache.set(id, type);
+		}
+		return type ?? abstractValues.get(id);
 	}
 
 	public function invalidateCache():Void {
@@ -1255,6 +1420,13 @@ class Interp {
 			final value = constants.get(Type.getClassName(o) + "." + f);
 			return value == null ? null : haxe.Unserializer.run(value);
 		}
+		// A script can throw any value, `e.message` is for the ones of haxe.Exception
+		if(f == "message" && (o is String || o is Error))
+			return Std.string(o);
+		if(o is HEnumValue || Reflect.isEnumValue(o)) {
+			final method = UnsafeReflect.field(EnumValueTools, f);
+			return method == null ? null : Reflect.makeVarArgs(args -> Reflect.callMethod(null, method, [o].concat(args)));
+		}
 		final cls = Type.getClass(o);
 		final shadows = cls == null ? null : abstracts.get(Type.getClassName(cls));
 		if(shadows != null) for(shadow in shadows) {
@@ -1295,8 +1467,8 @@ class Interp {
 		inline function importVar(thing:String):String {
 			if (thing == null)
 				return null;
-			final variable:Class<Any> = variables.exists(thing) ? cast variables.get(thing) : null;
-			return variable == null ? thing : Type.getClassName(variable);
+			final variable:Dynamic = variables.get(thing);
+			return variable is Class ? Type.getClassName(variable) : thing;
 		}
 		var cls:CustomClassHandler = new CustomClassHandler(this, oldName, fields, importVar(extend), [for (i in interfaces) importVar(i)], isFinal);
 		customClasses.set(toSetName, cls);
@@ -1549,6 +1721,7 @@ class Interp {
 					}
 				}
 				UnsafeReflect.setField(enumObj, fieldName, fieldValue);
+				abstractValues.set(fieldName, fieldValue);
 			}
 			if(en.functions != null) {
 				for(fn in en.functions) expr(fn);
@@ -1584,10 +1757,7 @@ class Interp {
 					var f = function(args:Array<Dynamic>):HEnumValue {
 						if (((args == null) ? 0 : args.length) != params.length) {
 							if (args.length < minParams) {
-								var str = "Invalid number of parameters. Got " + args.length + ", required " + minParams;
-								if (enumName != null)
-									str += " for enum '" + enumName + "'";
-								error(ECustom(str));
+								error(ECustom('$enumName.$fieldName needs ${minParams == 1 ? "1 argument" : '$minParams arguments'}, it got ${args.length}'));
 							}
 							var args2 = [];
 							var extraParams = args.length - minParams;
@@ -1642,21 +1812,7 @@ class Interp {
 			case EEnum(en, isAbstract):
 				exprEnum(en, isAbstract);
 			case EInterface(name, fields, extend):
-				var iface:Dynamic = {};
-				for(f in fields) {
-					var fe = Tools.expr(f);
-					switch(fe) {
-						case EVar(n, _, _, _, _, _, _, _, _, _, _):
-							Reflect.setField(iface, n, null);
-						case EFunction(_, _, fname, _):
-							var fnObj = expr(f);
-							if(fnObj != null && fname != null)
-								Reflect.setField(iface, fname, fnObj);
-						default:
-							expr(f);
-					}
-				}
-				variables.set(name, iface);
+				variables.set(name, new HInterface(name, extend == null ? [] : [for (n in extend) variables.get(n)]));
 				return null;
 
 			case ETypedef(name, t):
@@ -1726,7 +1882,7 @@ class Interp {
 				}
 			case EIdent(id):
 				return resolve(id);
-			case EVar(n, _, e, isPublic, isStatic, _, isFinal, _, getter, setter, isVar):
+			case EVar(n, t, init, isPublic, isStatic, _, isFinal, _, getter, setter, isVar):
 				var hasGetSet:Bool = (getter != null || setter != null);
 				if(depth > 0 && hasGetSet) {
 					error(ECustom("Property Accessor for local variables is not allowed"));
@@ -1737,13 +1893,22 @@ class Interp {
 					old: locals.get(n), 
 					depth: depth
 				});
-				var v:Dynamic = (e == null) ? null : expr(e);
+				var isRoot:Bool = depth == 0 && blockDepth <= 1;
+				if (isStatic && !isRoot) {
+					var kept = staticLocals.get(e);
+					if (kept == null) {
+						kept = {r: init == null ? null : expr(init), depth: innerDepth(), isFinal: isFinal == true};
+						staticLocals.set(e, kept);
+					}
+					locals.set(n, kept);
+					return null;
+				}
+				var v:Dynamic = (init == null) ? (isClassBody && depth == 0 ? defaultOf(t) : null) : expr(init);
 				var r:Dynamic = null;
 				if (hasGetSet) 
 					r = new Property(n, v, getter, setter, isVar, isStatic, this);
 				else
 					r = v;
-				var isRoot:Bool = depth == 0 && blockDepth <= 1;
 				var declVar:DeclaredVar = {
 					r: r,
 					depth: isRoot ? 0 : innerDepth(),
@@ -1796,7 +1961,7 @@ class Interp {
 						if(s) return null;
 						// With the first one known it is about what came after
 						final root = info.path.split(".")[0];
-						if(!isDefined(root) && resolve(root, false) == null) error(EUnknownVariable(info.path));
+						if(!isDefined(root) && resolve(root, false) == null) unknownVariable(info.path);
 					}
 					throw exc;
 				}
@@ -1887,6 +2052,12 @@ class Interp {
 						}
 						if (f == "bind" && Reflect.isFunction(obj))
 							return bindFunction(obj, params);
+						if (f == "match" && params.length == 1 && (obj is HEnumValue || Reflect.isEnumValue(obj))) {
+							var old = declared.length;
+							var matches = matchPatternValue(params[0], obj);
+							restore(old);
+							return matches;
+						}
 						final args = __getArgs();
 						return fcall(obj, f, args, e);
 					default:
@@ -1965,10 +2136,7 @@ class Interp {
 					}
 					if (((args == null) ? 0 : args.length) != params.length) {
 						if (args.length < minParams) {
-							var str = "Invalid number of parameters. Got " + args.length + ", required " + minParams;
-							if (name != null)
-								str += " for function '" + name + "'";
-							error(ECustom(str));
+							error(ECustom('${name ?? "This function"} needs ${minParams == 1 ? "1 argument" : '$minParams arguments'}, it got ${args.length}'));
 						}
 						// make sure mandatory args are forced
 						var args2 = [];
@@ -2114,7 +2282,8 @@ class Interp {
 				var a:Array<Dynamic> = (params.length > 0) ? makeArgs(params) : [];
 				return cnew(cl, a);
 			case EThrow(e):
-				throw expr(e);
+				var thrown:Dynamic = expr(e);
+				throw thrown is haxe.ValueException ? (cast thrown:haxe.ValueException).value : thrown;
 			case ETry(e, catches):
 				var old:Int = declared.length;
 				var oldTry = inTry;
@@ -2138,8 +2307,10 @@ class Interp {
 								case CTPath(path, _): path.join(".");
 								default: null;
 							}
-							var catchType = typeName != null ? Type.resolveClass(typeName) : null;
-							if(catchType != null && !Std.isOfType(err, catchType))
+							if(typeName == "Exception" || typeName == "haxe.Exception" || typeName == "haxe.ValueException") {
+								if(!(err is Exception))
+									err = @:privateAccess Exception.caught(err);
+							} else if(!isCaught(err, typeName))
 								continue;
 						}
 						declared.push({n: c.v, old: locals.get(c.v), depth: depth});
@@ -2164,74 +2335,11 @@ class Interp {
 				for (c in cases) {
 					var caseOld = declared.length;
 					for (v in c.values) {
-						// https://github.com/FunkinCrew/polymod/blob/5d47a5c7c6b4e0cb94bd8fd45d012ca93bde9ab7/polymod/hscript/_internal/Interp.hx#L613
-						switch (Tools.expr(v)) {
-							case ECall(e, params):
-								switch (Tools.expr(e)) {
-									case EField(_, f) | EIdent(f):
-										var isScripted:Bool = val is HEnumValue;
-										var valStr:String = '';
-										var valEnum:HEnumValue = null;
-										if(isScripted)  {
-											valEnum = cast val;
-											valStr = valEnum.fieldName;
-										}
-										else {
-											valStr = cast val;
-											valStr = valStr.substring(0, valStr.indexOf("("));
-										}
-
-										if(valStr == f) {
-											var valParams = isScripted ? valEnum.getConstructorArgs() : Type.enumParameters(val);
-											for (i => p in params) {
-												switch (Tools.expr(p)) {
-													case EIdent(n):
-														declared.push({
-															n: n,
-															old: locals.get(n),
-															depth: depth
-														});
-														locals.set(n, {r: valParams[i], depth: innerDepth(), isFinal: false});
-													default:
-												}
-											}
-											match = true;
-											break;
-										}
-									default:
-								}
-							case EArrayDecl(elements):
-								if (val is Array) {
-									match = matchArrayPattern(cast val, elements);
-								}
-								if (match) break;
-							case EObject(fields):
-								if (val is Dynamic && !(val is Array) && !(val is String) && !(val is Bool) && !(val is Int) && !(val is Float)) {
-									match = matchObjectPattern(val, fields);
-								}
-								if (match) break;
-							case EIdent("_"):
-								match = true;
-								break;
-							case EIdent(n) if (isDefined(n)):
-								if (resolve(n) == val) {
-									match = true;
-									break;
-								}
-							case EIdent(n):
-								declared.push({n: n, old: locals.get(n), depth: depth});
-								locals.set(n, {r: val, depth: innerDepth(), isFinal: false});
-								match = true;
-								break;
-							case EBinop(OpOr, _, _):
-								match = matchOrPattern(v, val);
-								break;
-							default:
-								if (expr(v) == val) {
-									match = true;
-									break;
-								}
+						if (matchPatternValue(v, val)) {
+							match = true;
+							break;
 						}
+						restore(caseOld);
 					}
 					
 					if (match) {
@@ -2372,9 +2480,55 @@ class Interp {
 		return true;
 	}
 
-	inline function makeIterator(v:Dynamic, ?allowKeyValue = false):Iterator<Dynamic> {
+	/** What a name is in the script. Not with `??`, C++ would take the type of the class for both sides. **/
+	function getScriptType(name:String):Dynamic {
+		var type:Dynamic = customClasses.get(name);
+		if (type == null)
+			type = variables.get(name);
+		return type;
+	}
+
+	/** If a `catch` with this type is for the error. An unknown type gets everything. **/
+	function isCaught(err:Dynamic, typeName:Null<String>):Bool {
+		switch (typeName) {
+			case null | "Dynamic" | "Any": return true;
+			case "Int": return err is Int;
+			case "Float": return err is Float;
+			case "Bool": return err is Bool;
+			default:
+		}
+		var type:Dynamic = getScriptType(typeName);
+		if (type == null)
+			type = Tools.safeResolveClass(typeName);
+		return !(type is Class || type is CustomClassHandler || type is HInterface) || isInstance(err, type);
+	}
+
+	/** What a field of a class has without a value. **/
+	static function defaultOf(t:CType):Dynamic {
+		return t == null ? null : switch (t) {
+			case CTPath(["Int"] | ["Float"], _): 0;
+			case CTPath(["Bool"], _): false;
+			default: null;
+		}
+	}
+
+	/** Loops through an object of a script class. **/
+	function classIterator(object:CustomClass, allowKeyValue:Bool):Iterator<Dynamic> {
+		inline function has(name:String)
+			return object.hasField(name) || object.superHasField(name);
+		if (allowKeyValue && has("keyValueIterator"))
+			return makeIterator(call(object, object.hget("keyValueIterator"), _EMPTY_ARGS), true);
+		if (has("hasNext") && has("next"))
+			return {hasNext: object.hget("hasNext"), next: object.hget("next")};
+		if (!has("iterator"))
+			error(EInvalidIterator(object.className));
+		return makeIterator(call(object, object.hget("iterator"), _EMPTY_ARGS));
+	}
+
+	function makeIterator(v:Dynamic, ?allowKeyValue = false):Iterator<Dynamic> {
 		// prevents a null obj reference.
 		if(v == null) error(EInvalidIterator(v));
+		if(v is CustomClass) return classIterator(cast v, allowKeyValue);
 
 		#if (js || cpp)
 		if(v is Array) {
@@ -2975,11 +3129,18 @@ class Interp {
 			}
 		}
 
+		if ((o == Std || o == Type) && args.length > 0) {
+			var result:Dynamic = callReflection(f, args);
+			if (result != _ASSIGN_FALLBACK)
+				return result;
+		}
+
 		if (usingHandler.hasUsingEntries) { // If is not empty
 			var v:Dynamic = null;
-			var clsName:String = o is CustomClassHandler ? cast(o, CustomClassHandler).name : Type.getClassName(Type.getClass(o));
+			var cls = Type.getClass(o);
+			var clsName:String = o is CustomClassHandler ? cast(o, CustomClassHandler).name : cls == null ? null : Type.getClassName(cls);
 			// TODO: optimize this
-			if(!usingHandler.entryExists(clsName)) {
+			if(clsName == null || !usingHandler.entryExists(clsName)) {
 				for (n => us in usingHandler.usingEntries) {
 					if (us.hasField(f)) {
 						v = us.call(o, f, args);
@@ -3000,15 +3161,43 @@ class Interp {
 		}
 		#end
 
-		if (func == null)
-			error(ECustom('Cannot call ${of != null ? Printer.toString(of) + '.' : ''}$f, it does not exist or is null'));
+		if (func == null) {
+			// The others are kept as an array
+			if (f == "toArray" && o is Array)
+				return (o:Array<Dynamic>).copy();
+			var message = 'Cannot call ${of != null ? Printer.toString(of) + '.' : ''}$f, it does not exist or is null';
+			#if hscriptPos
+			if (of != null)
+				curExpr = of;
+			throw makeError(ECustom(message), () -> ErrorTools.didYouMean(f, ErrorTools.fieldsOf(o)));
+			#else
+			error(ECustom(message));
+			#end
+		}
 
 		return call(o, func, args);
 	}
 
 	/** Says what was null, as only the name of the field does not help much. **/
 	function accessNull(e:Expr, f:String):Void {
-		error(ECustom('Invalid access to field $f, ${Printer.toString(e)} is null'));
+		var message = 'Cannot get $f, ${Printer.toString(e)} is null';
+		#if hscriptPos
+		// Maybe it's null as its own name is wrong
+		var owner:Dynamic = null, name:String = null;
+		switch (Tools.expr(e)) {
+			case EField(e2, f2, _) if (getExprPath(e2) != null):
+				owner = try expr(e2) catch (_:Dynamic) null;
+				name = f2;
+			default:
+		}
+		curExpr = e;
+		throw makeError(ECustom(message), () -> {
+			var names = ErrorTools.fieldsOf(owner);
+			return names.contains(name) ? null : ErrorTools.didYouMean(name, names);
+		});
+		#else
+		error(ECustom(message));
+		#end
 	}
 
 	inline function call(o:Dynamic, f:Dynamic, args:Array<Dynamic>):Dynamic {
@@ -3017,13 +3206,18 @@ class Interp {
 
 	function cnew(cl:String, args:Array<Dynamic>):Dynamic {
 		// The names of the script go first, the program can have a class with the same one
-		var c:Dynamic = customClasses.get(cl) ?? variables.get(cl);
+		var c:Dynamic = getScriptType(cl);
 		if (c == null && !isBlocked(cl))
 			c = Tools.safeResolveClass(cl);
 		if (c == null)
-			c = resolve(cl);
-		if (c == null)
-			error(ECustom('Cannot make a new $cl, it does not exist or is not imported'));
+			c = resolve(cl, false);
+		if (c == null) {
+			#if hscriptPos
+			throw makeError(EInvalidClass(cl), () -> ErrorTools.findImport(cl) ?? ErrorTools.didYouMean(cl, getNames()));
+			#else
+			error(EInvalidClass(cl));
+			#end
+		}
 		if (c is IHScriptCustomConstructor)
 			return cast(c, IHScriptCustomConstructor).hnew(args);
 		if(UnsafeReflect.isObject(c) && Reflect.isFunction(c.hnew))

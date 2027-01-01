@@ -749,6 +749,74 @@ class TestHScript extends TestCase {
 		assertTrue(failed);
 	}
 
+	function testClassesAndInterfaces() {
+		var animals = "interface Named { var name:String; function talk(?a:Int):String; } interface Pet extends Named {} class Animal { public function new() {} } class Cat extends Animal implements Pet { public function talk() return 'meow'; } class Rock {} ";
+		assertScript(animals + "var c = new Cat(); [c is Cat, c is Animal, c is Pet, c is Named, c is Rock, new Animal() is Cat].join(',');", 'true,true,true,true,false,false', null, true);
+		assertScript(animals + "0; [Std.isOfType(new Cat(), Animal), Std.isOfType(new Cat(), Named), Std.isOfType(3, Cat), Std.isOfType(3, Int)].join(',');", 'true,true,false,true', {Std: Std, Int: Int}, true);
+		assertScript(animals + "Type.getClassName(Type.getClass(new Cat())) + Type.createInstance(Cat, []).talk();", 'Catmeow', {Type: Type}, true);
+		assertScript(animals + "function f(x) { try { throw x; } catch(e:Rock) { return 'rock'; } catch(e:Named) { return 'named'; } catch(e:Int) { return 'int'; } catch(e:Dynamic) { return 'other'; } } f(new Cat()) + f(new Rock()) + f(3) + f('a');", 'namedrockintother', null, true);
+		assertScript("class A { public function new() {} public function toString() return 'me'; } class B extends A {} class C {} 'x' + new A() + new B() + new C();", 'xmemeC', null, true);
+		assertScript("abstract class A { var n = 2; public function new() {} abstract public function f():Int; public function twice() return f() * n; } class B extends A { var m = 21; public function f():Int return m; } new B().twice();", 42, null, true);
+		assertScript("class A { public var s = ''; public function new() { s = name(); } public function name() return 'a'; } class B extends A { var n = 'b'; override function name() return n + super.name(); } class C extends B { override function name() return 'c' + super.name(); } new C().s;", 'cba', null, true);
+		assertScript("class A { public var a:Int; public var b:Float; public var c:Bool; public var d:String; public static var e:Int; public function new() {} } var x = new A(); '' + x.a + x.b + x.c + x.d + A.e;", '00falsenull0', null, true);
+		assertScript("class A { public dynamic function f() return 'old'; public function new() {} } var x = new A(); var r = x.f(); x.f = function() return 'new'; r + x.f();", 'oldnew', null, true);
+	}
+
+	function testIterators() {
+		assertScript("class Count { var n:Int; public function new(n) this.n = n; public function hasNext() return n > 0; public function next() return n--; } var s = ''; for(i in new Count(3)) s += i; s;", '321', null, true);
+		assertScript("class Bag { var l = [1, 2, 3]; public function new() {} public function iterator() return l.iterator(); } var s = 0; for(v in new Bag()) s += v; s + [for(v in new Bag()) v].length;", 9, null, true);
+		assertScript("class Bag { var l = ['a', 'b']; public function new() {} public function keyValueIterator() return l.keyValueIterator(); } var s = ''; for(k => v in new Bag()) s += k + v; s;", '0a1b', null, true);
+	}
+
+	function testStaticLocals() {
+		assertScript("function f() { static var n = 0; n++; return n; } f(); f(); f();", 3);
+		assertScript("function f() { static var n = 1; n *= 2; return n; } function g() { static var n = 5; return n++; } f(); g(); '' + f() + g();", '46');
+		assertScript("class A { public function new() {} public function f() { static var n = 0; return ++n; } public static function g() { var l = [for(i in 0...3) { var j = i; j; }]; return l.join(''); } } new A().f(); '' + new A().f() + A.g();", '2012', null, true);
+	}
+
+	function testPatterns() {
+		var e = "enum E { A; B(n:Int, ?s:String); C(e:E); } ";
+		assertScript(e + "function f(e) return switch(e) { case A: 1; case B(1 | 2): 2; case B(_, 'x'): 3; case C(B(n)) if(n > 5): n; case C(A | C(_)): 4; case all = B(n): n + all.getIndex(); default: 0; } 0; [f(A), f(B(2)), f(B(3, 'x')), f(C(B(9))), f(C(A)), f(C(C(A))), f(B(30)), f(C(B(1)))].join(',');", '1,2,3,9,4,4,31,0', null, true);
+		assertScript(e + "0; [B(1).equals(B(1)), B(1).equals(B(2)), C(B(1)).equals(C(B(1))), B(1).match(B(_)), C(B(1)).match(C(B(2)))].join(',');", 'true,false,true,true,false', null, true);
+		assertScript(e + "B(3, 'x').getName() + B(3).getIndex() + B(3, 'x').getParameters().length + E.getConstructors().join('') + E.createByName('B', [7]).getParameters()[0];", 'B12ABC7', null, true);
+		assertScript("function f(x) return switch(x) { case [1, 2 | 3]: 'a'; case {k: 1}: 'b'; case null: 'd'; case _ * 2 => 8: 'c'; case var n: 'n' + n; } var n = 5; f([1, 3]) + f({k: 1}) + f(4) + f(null) + f(6);", 'abcdn6', null, true);
+		assertScript("enum abstract Speed(Int) from Int to Int { var Slow = 1; var Fast; } function f(s) return switch(s) { case Slow: 's'; case Fast: 'f'; default: '?'; } f(Speed.Fast) + f(1) + f(5);", 'fs?', null, true);
+		assertScript("enum Maybe<T> { None; Some(v:T); } switch(Some(3)) { case Some(v): v; case None: 0; }", 3, null, true);
+	}
+
+	function testStringValues() {
+		assertScript("var a = 1, b = 2; '$a$b' + '|' + 'x $$5 $a' + '|' + '5$ $';", '12|x $5 1|5$ $');
+	}
+
+	function testErrors() {
+		function check(code:String, wanted:String, ?pos:haxe.PosInfos) {
+			var parser = new hscript.Parser();
+			parser.allowTypes = true;
+			var interp = new Interp();
+			var text = null;
+			try {
+				var program = parser.parseString(code, "a.hx");
+				interp.addSource(code);
+				interp.execute(program);
+			} catch(e:Dynamic) text = interp.describe(e);
+			#if hscriptPos
+			assertEquals(wanted, text, pos);
+			#else
+			assertTrue(text != null, pos);
+			#end
+		}
+		check("var health = 1;\n\thelth = health + helth;", 'a.hx:2: Unknown variable "helth". Did you mean health?\n    helth = health + helth;\n                     ^');
+		check("var o = {player: 1};\no.plaeyr.x;", "a.hx:2: Cannot get x, o.plaeyr is null. Did you mean player?\n    o.plaeyr.x;\n    ^");
+		check("var o = {play: null};\no.stop();", "a.hx:2: Cannot call o.stop, it does not exist or is null\n    o.stop();\n    ^");
+		check("var a = 1\nvar b = 2;", 'a.hx:1: Missing ";" after this\n    var a = 1\n            ^');
+		check("f(1;", 'a.hx:1: Missing ")" before ";"\n    f(1;\n       ^');
+		check("if (true) {\n", "a.hx:2: The script ends too early, something isn't closed, like a { or (");
+		check("function f(a, b) {}\nf(1);", "a.hx:2: f needs 2 arguments, it got 1\n    f(1);\n      ^");
+		check("var n = 1;\nvar s = 'a ${n + m}';", 'a.hx:2: Unknown variable "m"\n    var s = \'a $${n + m}\';\n            ^');
+		check("class A { public static var speed = 1; }\nA.sped;", 'a.hx:2: The class A has no field "sped". Did you mean speed?\n    A.sped;');
+		assertScript("var r = ''; try { nope; } catch(e) { r = e.message; } try { throw 'x'; } catch(e:haxe.Exception) { r += '|' + e.message; } r.split('Unknown').length + r.split('|')[1];", '2x', null, true);
+	}
+
 }
 @:build(hscript.macros.ClassExtendMacro.build())
 class TestClass {

@@ -1,5 +1,6 @@
 package hscript;
 
+import hscript.utils.ErrorTools;
 import hscript.utils.UnsafeReflect;
 import haxe.Constraints.Function;
 
@@ -37,10 +38,11 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 	var __cachedFieldSet:Map<String, Dynamic> = null;
 	var initializing:Bool = false;
 
-	public function new(__class:CustomClassHandler, ?args:Array<Dynamic>, ?cachedFieldSet:Map<String, Dynamic>) {
+	public function new(__class:CustomClassHandler, ?args:Array<Dynamic>, ?cachedFieldSet:Map<String, Dynamic>, ?upper:CustomClass) {
 		this.__class = __class;
 
 		__interp = new Interp();
+		@:privateAccess __interp.joinScript(__class.ogInterp);
 		__interp.errorHandler = __class.__interp.errorHandler;
 		__interp.importFailedCallback = __class.__interp.importFailedCallback;
 		@:privateAccess __interp.__staticOwner = __class;
@@ -84,7 +86,8 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 						UnsafeReflect.setField(this, "__metas_" + n, fieldMetas);
 				}
 				case EFunction(_, _, n, ret, _, _, isOverride): {
-					if(isOverride) __overrideFields.push(n);
+					// The ones for an abstract function have no override
+					if(n != 'new') __overrideFields.push(n);
 					__class__fields.push(n);
 					nf = n;
 					if (fieldMetas != null) {
@@ -111,6 +114,18 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 		}
 
 		__interp.scriptObject = this;
+
+		// Before the constructor runs, as it can call them already
+		if (upper != null) {
+			__upperClass = upper;
+			upper.setSuperClass(this);
+			var above = upper;
+			while (above != null) {
+				for (field in above.__overrideFields)
+					overrideField(field, above.__interp.variables.get(field));
+				above = cast above.__upperClass;
+			}
+		}
 
 		initializing = true;
 
@@ -156,16 +171,7 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 		}
 
 		if (__class.cl is CustomClassHandler) { // Custom class extends another...
-			var customClass = new CustomClass(__class.cl, args, __cachedFieldSet);
-			if(__overrideFields.length > 0) {
-				for (field in __overrideFields) {
-					var func = __interp.variables.get(field);
-					customClass.overrideField(field, func);
-				}
-			}
-			customClass.__upperClass = this;
-			__superClass = customClass;
-			@:privateAccess for (f in getSuperFields()) __interp.__instanceFields.set(f, true);
+			setSuperClass(new CustomClass(__class.cl, args, __cachedFieldSet, this));
 		} else {
 			if(__cachedFieldSet != null)
 				UnsafeReflect.setField(__class.cl, "__cachedFieldSet", __cachedFieldSet);
@@ -189,6 +195,11 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 			__superClass.__class__fields = this.__class__fields;
 			__superClass.__interp = this.__interp;
 		}
+	}
+
+	function setSuperClass(superClass:CustomClass) {
+		__superClass = superClass;
+		@:privateAccess for (f in getSuperFields()) __interp.__instanceFields.set(f, true);
 	}
 
 	public function call(name:String, ?args:Array<Dynamic>, ?toSuper:Bool = false):Dynamic {
@@ -253,6 +264,8 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 	function overrideField(name:String, func:Function) {
 		var f = getField(name, false);
 		if(f != null && Reflect.isFunction(f)) {
+			// Already done by a class further up
+			if(__interp.variables.exists('_HX_SUPER__$name')) return;
 			__interp.variables.set(name, func);
 			__interp.variables.set('_HX_SUPER__$name', f);
 		}
@@ -337,12 +350,7 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 					}
 				}
 
-				throw "field '"
-					+ name
-					+ "' does not exist in custom class '"
-					+ this.className
-					+ "'"
-					+ (__superClass != null ? "' or super class '" + Type.getClassName(Type.getClass(this.__superClass)) + "'" : "");
+				throw ErrorTools.noField(this, className, name);
 		}
 		return null;
 	}
@@ -367,12 +375,7 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 			return val;
 		}
 
-		throw "field '"
-			+ name
-			+ "' does not exist in custom class '"
-			+ this.className
-			+ "'"
-			+ (__superClass != null ? "' or super class '" + Type.getClassName(Type.getClass(this.__superClass)) + "'" : "");
+		throw ErrorTools.noField(this, className, name);
 
 		return null;
 	}
@@ -432,7 +435,9 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 	}
 	*/
 
-	// TODO: scriptable "toString" function
-	public function toString():String
+	public function toString():String {
+		if (hasField('toString') || (__superClass is CustomClass && superHasField('toString')))
+			return Std.string(UnsafeReflect.callMethodSafe(this, hget('toString'), []));
 		return className;
+	}
 }

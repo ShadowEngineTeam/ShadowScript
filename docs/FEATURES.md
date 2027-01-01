@@ -196,6 +196,25 @@
   @:noDebug var y = 1;
   ```
 
+- Readable errors
+
+  `SScript`, or `interp.describe(error)` after `interp.addSource(text)`, says what is wrong in plain words, shows the line with a `^` under it, and what could have been meant (also from [hxScript](https://github.com/MeguminBOT/hxscript)). The hint is only looked for when the error is shown.
+
+  ```
+  scripts/a.hx:2: Cannot get play, game.boyfrend is null. Did you mean boyfriend?
+      game.boyfrend.play('hey');
+      ^
+  ```
+
+- Classes and interfaces
+  - `is`, `Std.isOfType` and `catch (e:Type)` know the classes and interfaces of scripts, and the ones above them.
+  - `interface`s and `abstract class`es with functions that have no body, `dynamic function`.
+  - `for` loops through objects with `iterator()`, `keyValueIterator()`, or `hasNext()` and `next()`.
+  - `toString()` is used for text, and `Int`, `Float` and `Bool` fields without a value are `0` and `false`.
+  - `static var` inside of a function keeps its value between calls.
+
+- Patterns can be inside of others: `case Some(1 | 2)`, `case Some(None)`, `case all = Some(n)`, `case _.length => 3`, `case var n`. Enum values have `equals`, `match`, `getName`, `getIndex` and `getParameters`.
+
 - Misc.
   - Allow using type parameters for creating objects (i.e. `var a = new TypedObject<Int>();`)
   - Allow `package` declaration. Ignored by the interpreter.

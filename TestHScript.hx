@@ -241,7 +241,7 @@ class TestHScript extends TestCase {
 		#if (linux || mac)
 		assertScript("var i = 10; var counter = 0; function meow() { counter += 1; return 10; } i ??" + "= meow(); counter", 0);
 		#else
-		assertScript("var i = 10; var counter = 0; function meow() { counter += 1; return 10; } i ??= meow(); counter", 0);
+		assertScript("var i = 10; var counter = 0; function meow() { counter += 1; return 10; } i ?" + "?= meow(); counter", 0);
 		#end
 	}
 
@@ -687,6 +687,66 @@ class TestHScript extends TestCase {
 			if (!succeed)
 				throw "failed";
 		#end
+	}
+
+	function testControlFlow() {
+		// As statements, without an exception
+		assertScript("function f(x) { if(x > 1) return 'a'; else { if(x == 1) return 'b'; } return 'c'; } f(2) + f(1) + f(0);", 'abc');
+		assertScript("function f() { for(i in 0...9) { if(i == 2) continue; if(i == 5) return i; } return -1; } f();", 5);
+		assertScript("function f() { var s = 0; for(i in 0...3) for(j in 0...3) { if(j == 1) break; s += 10 * i + 1; } return s; } f();", 33);
+		assertScript("function f() { var i = 0; while(true) { i++; if(i == 3) break; } do { i++; if(i < 7) continue; return i; } while(true); return 0; } f();", 7);
+		assertScript("function f(x) { switch(x) { case 1: return 'one'; case 2: default: return 'other'; } return 'none'; } f(1) + f(2) + f(3);", 'onenoneother');
+		assertScript("var s = 0; for(i in 0...5) switch(i) { case 1: continue; case 3: break; default: s += i; } s;", 2);
+		assertScript("function f() { try { return 1; } catch(e:Dynamic) { return 2; } return 3; } f();", 1);
+		assertScript("function f() { try { throw 1; } catch(e:Dynamic) { return 2; } return 3; } f();", 2);
+		assertScript("function f() { for(i in 0...3) try { if(i == 1) break; } catch(e:Dynamic) {} return 'after'; } f();", 'after');
+		assertScript("function f() { return; return 1; } f();", null);
+		// A call in the value of a return, and one that is thrown away
+		assertScript("function g(n) { return n < 2 ? n : g(n - 1) + g(n - 2); } g(10);", 55);
+		assertScript("function g() { for(i in 0...2) return 5; } function f() { g(); var x = g(); g(); return x + 1; } f();", 6);
+		// Inside of expressions
+		assertScript("function f(x) { var y = x ?? return 'null'; return y; } f(null) + f('a');", 'nulla');
+		assertScript("function f(x) { var y = if(x) { return 1; } else 2; return y + 10; } f(true) + f(false);", 13);
+		assertScript("function f() { var y = [for(i in 0...5) { if(i == 2) return 'left'; i; }]; return y; } f();", 'left');
+		assertScript("var s = 0; for(i in 0...5) { var y = i == 3 ? break : i; s += y; } s;", 3);
+		assertScript("var s = 0; for(i in 0...5) { var y = switch(i) { case 3: continue; default: i; }; s += y; } s;", 7);
+		assertScript("function f() { var y = { while(true) { return 4; } 1; }; return y; } f();", 4);
+		// Blocks give their last value, and what was declared in them is gone after leaving early
+		assertScript("var y = { 1; if(true) 2; }; y;", 2);
+		assertScript("var v = 1; function f() { for(i in 0...2) { var v = 5; if(i == 1) break; } return v; } f() + v;", 2);
+		// An error between the two leaves nothing behind
+		assertScript("function bad() { for(i in 0...2) { throw 'x'; } } function f() { try { bad(); } catch(e:Dynamic) {} var s = 0; for(i in 0...3) s += i; return s; } f();", 3);
+	}
+
+	function testFoundWithHxScriptCases() {
+		assertScript("function f() { function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } return fib(10); } f();", 55);
+		assertScript("var d = 'abc'; cast(d).length + cast(d, String).length + (cast d).length;", 9, null, true);
+		assertScript("class A { public var n = 1; public function new(n) { this.n = n; } } class B extends A {} class C {} new B(4).n;", 4, null, true);
+	}
+
+	function testRestAndBind() {
+		assertScript("function f(...r) { return r.length; } f() + '' + f(1) + f(1, 2, 3);", '013', null, true);
+		assertScript("function f(a, ?b, ...r:Int) { return a + '|' + b + '|' + r.join(','); } f(1) + ' ' + f(1, 2) + ' ' + f(1, 2, 3, 4);", '1|null| 1|2| 1|2|3,4', null, true);
+		assertScript("function f(a, b, c) { return a + b + c; } var l = [2, 3]; f(1, ...l);", 6, null, true);
+		assertScript("function f(...r) { return r.join(''); } function g(...r) { return f(0, ...r); } g(1, 2);", '012', null, true);
+		assertScript("var failed = false; try { (function(a, ...r) return a)(); } catch(e:Dynamic) failed = true; failed;", true, null, true);
+		assertScript("function f(a, b) { return a * 10 + b; } var g = f.bind(4); g(2);", 42);
+		assertScript("function f(a, b) { return a * 10 + b; } var g = f.bind(_, 4); g(2) + g(3);", 58);
+		assertScript("function f(a, b) { return a * 10 + b; } var x = 1; var g = f.bind(x, 2); x = 9; g();", 12);
+		assertScript("var h = o.sum.bind(1); h(2);", 3, {o: {sum: function(a:Int, b:Int) return a + b}});
+		assertScript("o.bind(3);", 6, {o: {bind: function(a:Int) return a * 2}});
+	}
+
+	function testRegexAndTypedef() {
+		assertScript("~/[0-9]+/.match('ab12');", true, null, false, true);
+		assertScript("[~/a/i, ~/B/].length + ~/b/gi.replace('abB', 'x');", '2axx', null, false, true);
+		assertScript("var r = ~/(l+)o/; r.match('hello'); r.matched(1);", 'll', null, false, true);
+		assertScript("typedef A = { var a:Int; } typedef B = Int; var t:A = {a: 3}; t.a;", 3, null, true);
+		var parser = new hscript.Parser();
+		parser.allowTypes = true;
+		var failed = false;
+		try parser.parseString("typedef B = Int var x = 1;") catch(e:Dynamic) failed = true;
+		assertTrue(failed);
 	}
 
 }

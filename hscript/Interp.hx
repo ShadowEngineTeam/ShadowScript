@@ -49,6 +49,14 @@ private enum Stop {
 	SReturn;
 }
 
+/** How a statement ended, loops and functions reset it. **/
+private enum abstract Flow(Int) {
+	var FNone;
+	var FBreak;
+	var FContinue;
+	var FReturn;
+}
+
 enum abstract ScriptObjectType(UInt8) {
 	var SClass;
 	var SObject;
@@ -387,7 +395,7 @@ class Interp {
 		}
 
 		if (!specialFields.exists(name)) return false;
-		if (specialObject.includeFunctions == false && Reflect.isFunction(UnsafeReflect.getProperty(obj, name))) return false;
+		if (Reflect.isFunction(UnsafeReflect.getProperty(obj, name))) return false;
 
 		UnsafeReflect.setProperty(obj, name, v);
 		return true;
@@ -722,6 +730,7 @@ class Interp {
 
 	public function execute(expr:Expr):Dynamic {
 		depth = 0;
+		flow = FNone;
 		// The parser gives a script of one statement without a block around it
 		blockDepth = Tools.expr(expr).match(EBlock(_)) ? 0 : 1;
 		(locals ??= new Map()).clear();
@@ -732,11 +741,38 @@ class Interp {
 
 	public var printCallStack:Bool = false;
 
+	/**
+	 * Set for the next `expr` when it is a statement, what runs it then looks at `flow` afterwards.
+	 * `return`, `break` and `continue` can just set that, inside of an expression they have to throw, which is slow.
+	 * The idea is from hxScript (https://github.com/MeguminBOT/hxscript).
+	**/
+	var isStatement:Bool = false;
+	var flow:Flow = FNone;
+
+	inline function statement(e:Expr, isStatement:Bool = true):Dynamic {
+		this.isStatement = isStatement;
+		return expr(e);
+	}
+
 	function exprReturn(e):Dynamic {
 		// Whatever leaves a block early skips the end of EBlock
 		var oldBlockDepth:Int = blockDepth;
 		try {
-			return expr(e);
+			var v:Dynamic = statement(e);
+			if (flow == FNone)
+				return v;
+			var ended:Flow = flow;
+			flow = FNone;
+			switch (ended) {
+				case FBreak:
+					throw SBreak;
+				case FContinue:
+					throw SContinue;
+				default:
+					v = returnValue;
+					returnValue = null;
+					return v;
+			}
 		} catch (e:Stop) {
 			blockDepth = oldBlockDepth;
 			switch (e) {
@@ -1595,6 +1631,8 @@ class Interp {
 		curExpr = e;
 		var e = e.e;
 		#end
+		final isStatement:Bool = this.isStatement;
+		this.isStatement = false;
 		switch (e) {
 			case EPackage(_):
 			case EClass(name, fields, extend, interfaces, isFinal):
@@ -1736,8 +1774,11 @@ class Interp {
 				var old:Int = declared.length;
 				blockDepth++;
 				var v:Null<Dynamic> = null;
-				for (e in exprs)
-					v = expr(e);
+				for (e in exprs) {
+					v = statement(e, isStatement);
+					if (flow != FNone)
+						break;
+				}
 				blockDepth--;
 				restore(old);
 				return v;
@@ -1844,6 +1885,8 @@ class Interp {
 							if(s) return null;
 							accessNull(e, f);
 						}
+						if (f == "bind" && Reflect.isFunction(obj))
+							return bindFunction(obj, params);
 						final args = __getArgs();
 						return fcall(obj, f, args, e);
 					default:
@@ -1858,23 +1901,32 @@ class Interp {
 						return call(null, fn, args);
 				}
 			case EIf(econd, e1, e2):
-				return if (expr(econd) == true) expr(e1) else if (e2 == null) null else expr(e2);
+				return if (expr(econd) == true) statement(e1, isStatement) else if (e2 == null) null else statement(e2, isStatement);
 			case EWhile(econd, e):
-				whileLoop(econd, e);
+				whileLoop(econd, e, isStatement);
 				return null;
 			case EDoWhile(econd, e):
-				doWhileLoop(econd, e);
+				doWhileLoop(econd, e, isStatement);
 				return null;
 			case EFor(v, it, e, ithv):
-				forLoop(v, it, e, ithv);
+				forLoop(v, it, e, ithv, isStatement);
 				return null;
 			case EBreak:
-				throw SBreak;
+				if (!isStatement)
+					throw SBreak;
+				flow = FBreak;
+				return null;
 			case EContinue:
-				throw SContinue;
+				if (!isStatement)
+					throw SContinue;
+				flow = FContinue;
+				return null;
 			case EReturn(e):
 				returnValue = e == null ? null : expr(e);
-				throw SReturn;
+				if (!isStatement)
+					throw SReturn;
+				flow = FReturn;
+				return null;
 			case EFunction(params, fexpr, name, _, isPublic, isStatic, isOverride, isPrivate, isFinal, isInline):
 				var capturedLocals:Map<String, DeclaredVar> = [];
 				var hasCaptured:Bool = false;
@@ -1894,11 +1946,23 @@ class Interp {
 					else
 						minParams++;
 				}
+				// The last one gets the others as an array, no matter how many there are
+				final restIndex:Int = params.length > 0 && isRest(params[params.length - 1]) ? params.length - 1 : -1;
+				if (restIndex >= 0) {
+					hasOpt = true;
+					if (!params[restIndex].opt)
+						minParams--;
+				}
 				var reuseParamVars = !bodyHasFunctionLiteral(fexpr);
 				var paramPool:Array<Array<DeclaredVar>> = [];
 				var f = function(args:Array<Dynamic>) {
 					if (me.locals == null || me.variables == null) return null;
 
+					var rest:Array<Dynamic> = null;
+					if (restIndex >= 0) {
+						rest = args.slice(restIndex);
+						args = args.slice(0, restIndex);
+					}
 					if (((args == null) ? 0 : args.length) != params.length) {
 						if (args.length < minParams) {
 							var str = "Invalid number of parameters. Got " + args.length + ", required " + minParams;
@@ -1921,6 +1985,8 @@ class Interp {
 								args2.push(args[pos++]);
 						args = args2;
 					}
+					if (rest != null)
+						args[restIndex] = rest;
 					var old = me.locals, depth = me.depth;
 					me.depth++;
 					var newLocals = me.localsPool.pop();
@@ -1988,6 +2054,7 @@ class Interp {
 						var ref:DeclaredVar = {r: f, depth: depth, isFinal: false};
 						locals.set(name, ref);
 						capturedLocals.set(name, ref); // allow self-recursion
+						hasCaptured = true;
 					}
 				}
 				return f;
@@ -2054,7 +2121,7 @@ class Interp {
 				var oldBlockDepth:Int = blockDepth;
 				try {
 					inTry = true;
-					var v:Dynamic = expr(e);
+					var v:Dynamic = statement(e, isStatement);
 					restore(old);
 					inTry = oldTry;
 					return v;
@@ -2077,7 +2144,7 @@ class Interp {
 						}
 						declared.push({n: c.v, old: locals.get(c.v), depth: depth});
 						locals.set(c.v, {r: err, depth: innerDepth(), isFinal: false});
-						var v:Dynamic = expr(c.expr);
+						var v:Dynamic = statement(c.expr, isStatement);
 						restore(old);
 						return v;
 					}
@@ -2176,12 +2243,12 @@ class Interp {
 						}
 					}
 					if (match) {
-						val = expr(c.expr);
+						val = statement(c.expr, isStatement);
 						break;
 					}
 				}
 				if (!match)
-					val = def == null ? null : expr(def);
+					val = def == null ? null : statement(def, isStatement);
 				restore(old);
 				return val;
 			case EMeta(":mapOf", args, e):
@@ -2241,19 +2308,19 @@ class Interp {
 		return null;
 	}
 
-	inline function doWhileLoop(econd:Expr, e:Expr):Void {
+	inline function doWhileLoop(econd:Expr, e:Expr, isStatement:Bool):Void {
 		var old = declared.length;
 		do {
-			if (!loopBody(e))
+			if (!loopBody(e, isStatement))
 				break;
 		} while (expr(econd) == true);
 		restore(old);
 	}
 
-	inline function whileLoop(econd:Expr, e:Expr):Void {
+	inline function whileLoop(econd:Expr, e:Expr, isStatement:Bool):Void {
 		var old = declared.length;
 		while (expr(econd) == true) {
-			if (!loopBody(e))
+			if (!loopBody(e, isStatement))
 				break;
 		}
 		restore(old);
@@ -2332,12 +2399,45 @@ class Interp {
 		return v;
 	}
 
+	static function isRest(param:Argument):Bool {
+		return param.t != null && switch (param.t) {
+			case CTPath(["Rest"] | ["haxe", "Rest"], _): true;
+			default: false;
+		}
+	}
+
+	/** `func.bind(a, _, b)`, `_` is for what it's called with later. **/
+	function bindFunction(func:Dynamic, params:Array<Expr>):Dynamic {
+		var holes:Array<Int> = [];
+		var bound:Array<Dynamic> = [];
+		for (i => p in params) {
+			if (Tools.expr(p).match(EIdent("_"))) {
+				holes.push(i);
+				bound.push(null);
+			} else
+				bound.push(expr(p));
+		}
+		return Reflect.makeVarArgs(function(args:Array<Dynamic>):Dynamic {
+			var all:Array<Dynamic> = bound.copy();
+			for (i => hole in holes)
+				all[hole] = args[i];
+			return call(null, func, all.concat(args.slice(holes.length)));
+		});
+	}
+
 	inline function makeArgs(params:Array<Expr>):Array<Dynamic> {
 		var args:Array<Dynamic> = [];
 		#if cpp
 		untyped __cpp__('{0}->reserve({1}->length)', args, params);
 		#end
 		for (p in params) {
+			switch (Tools.expr(p)) {
+				case EMeta(":spread", _, e):
+					for (v in makeIterator(expr(e)))
+						args.push(v);
+					continue;
+				default:
+			}
 			var v:Dynamic = expr(p);
 			if(v is CustomClass && (cast v:CustomClass).hasSuperClass) {
 				v = (cast v:CustomClass).getSuperclass();
@@ -2348,7 +2448,7 @@ class Interp {
 		return args;
 	}
 
-	inline function forLoop(n:String, it:Expr, e:Expr, ?ithv:String):Void {
+	inline function forLoop(n:String, it:Expr, e:Expr, ithv:String, isStatement:Bool):Void {
 		var isKeyValue = ithv != null;
 		var old = declared.length;
 		if(isKeyValue)
@@ -2386,18 +2486,29 @@ class Interp {
 				} else
 					locals.set(n, {r: next, depth: varDepth, isFinal: false});
 			}
-			if (!loopBody(e))
+			if (!loopBody(e, isStatement))
 				break;
 		}
 		restore(old);
 	}
 
-	/** Evaluates a loop body, handling SContinue/SBreak/SReturn without allocating a closure per iteration. **/
-	function loopBody(e:Expr):Bool {
+	/** Evaluates a loop body and returns whether the loop goes on, without allocating a closure per iteration. **/
+	function loopBody(e:Expr, isStatement:Bool):Bool {
 		var old:Int = declared.length;
 		var oldBlockDepth:Int = blockDepth;
 		try {
-			expr(e);
+			statement(e);
+			if (flow != FNone) {
+				if (flow == FReturn) {
+					if (isStatement)
+						return false;
+					flow = FNone;
+					throw SReturn;
+				}
+				var goesOn:Bool = flow == FContinue;
+				flow = FNone;
+				return goesOn;
+			}
 		} catch (err:Stop) {
 			restore(old);
 			blockDepth = oldBlockDepth;

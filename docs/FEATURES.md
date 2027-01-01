@@ -199,3 +199,7 @@
 - Misc.
   - Allow using type parameters for creating objects (i.e. `var a = new TypedObject<Int>();`)
   - Allow `package` declaration. Ignored by the interpreter.
+  - Rest arguments and spreading (`function f(a, ...rest)`, `f(1, ...[2, 3])`), `rest` is a normal array.
+  - Binding functions (`f.bind(1, _)`).
+  - `return`, `break` and `continue` don't throw when they are statements, only inside of an expression like `var x = y ?? return null`.
+    This comes from [hxScript](https://github.com/MeguminBOT/hxscript), whose tests also found some of the bugs fixed here.

@@ -296,6 +296,7 @@ class Parser {
 			case EFunction(_,e,_,_,_,_): isBlock(e);
 			case EClass(_,e,_,_): true;
 			case EInterface(_,_,_): true;
+			case ETypedef(_, t): t.match(CTAnon(_));
 			case EAbstract(_,_,_): true;
 			case EVar(_, t, e, _,_): e != null ? isBlock(e) : t != null ? t.match(CTAnon(_)) : false;
 			case EIf(_,e1,e2): if( e2 != null ) isBlock(e2) else isBlock(e1);
@@ -484,6 +485,8 @@ class Parser {
 						return makeUnop(op,e);
 				}
 			}
+			if( op == "..." )
+				return mk(EMeta(":spread", [], parseExpr()), p1);
 			if( opPriority.get(op) < 0 )
 				return makeUnop(op,parseExpr());
 			return unexpected(tk);
@@ -543,7 +546,7 @@ class Parser {
 			isVar = oldIsVar;
 			return mk(EMeta(id, args, e),p1);
 		case TRegex(e, f) if(allowRegex):
-			return mk(ERegex(e, f), p1);
+			return parseExprNext(mk(ERegex(e, f), p1));
 		default:
 			return unexpected(tk);
 		}
@@ -1133,13 +1136,8 @@ class Parser {
 
 			var fields = [];
 			ensure(TBrOpen);
-			while( true ) {
+			while( !maybe(TBrClose) && !(resumeErrors && maybe(TEof)) )
 				parseFullExpr(fields);
-				tk = token();
-				if( tk == TBrClose || (resumeErrors && tk == TEof) )
-					break;
-				push(tk);
-			}
 
 			var tk = token();
 			push(tk);
@@ -1267,7 +1265,7 @@ class Parser {
 			var name = getIdent();
 			ensureToken(TOp("="));
 			var t = parseType();
-			ensure(TSemicolon);
+			// parseFullExpr wants the semicolon, only the ones with { } can go without it
 
 			// combine in package for resolve later
 			mk(ETypedef(name, t), p1);
@@ -1339,8 +1337,8 @@ class Parser {
 			switch(tk) {
 				case TPOpen:
 					e = parseExpr();
-					ensure(TComma);
-					t = parseType();
+					if( maybe(TComma) )
+						t = parseType();
 					ensure(TPClose);
 				default:
 					push(tk);
@@ -1574,9 +1572,12 @@ class Parser {
 		if( tk != TPClose ) {
 			var done = false;
 			while( !done ) {
-				var name = null, opt = false;
+				var name = null, opt = false, rest = false;
 				if( tk == TQuestion ) {
 					opt = true;
+					tk = token();
+				} else if( Type.enumEq(tk, TOp("...")) ) {
+					rest = true;
 					tk = token();
 				}
 				switch( tk ) {
@@ -1597,6 +1598,8 @@ class Parser {
 						arg.opt = true;
 					}
 				}
+				if( rest )
+					arg.t = CTPath(["haxe", "Rest"], [arg.t ?? CTPath(["Dynamic"])]);
 				tk = token();
 				if( tk == TComma ) {
 					tk = token();
@@ -2299,12 +2302,11 @@ class Parser {
 				error(EUnterminatedString, p1, p1);
 				break;
 			}
-			// semicolon
-			if(c == 59) {
+			if(!idents[c]) {
 				this.char = c;
 				break;
 			}
-			
+
 			var f = String.fromCharCode(c);
 			if(regexFlags.indexOf(f) != -1) 
 				b.addChar(c);

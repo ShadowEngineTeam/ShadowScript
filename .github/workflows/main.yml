@@ -37,7 +37,7 @@ jobs:
         haxelib --global update haxelib
         haxelib newrepo
         haxelib install hx3compat
-        haxelib git hxcpp https://github.com/CodenameCrew/cne-hxcpp.git
+        haxelib git hxcpp https://github.com/ShadowEngineTeam/libhxcpp.git
         cd .haxelib/hxcpp/git/tools/hxcpp
         haxe compile.hxml
         cd ../../../../..
